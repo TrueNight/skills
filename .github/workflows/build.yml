@@ -42,7 +42,7 @@ jobs:
       - name: Compile
         run: |
           npx -y -p "$TYPESCRIPT" tsc -p "$COMICS/comics-src" --outDir "$COMICS/comics-dist"
-          cp "$COMICS"/comics-src/page.{html,css,js} "$COMICS/comics-dist/"
+          cp "$COMICS"/comics-src/page.{css,js} "$COMICS/comics-dist/"
 
       - name: Render the example from the compiled build
         run: |

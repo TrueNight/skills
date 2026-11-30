@@ -2,21 +2,29 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const views = new Map($$('svg.view').map(v => [v.dataset.path, v]));
+  // view path → { ends, edges } for its sequences; see flow in render.ts.
+  const flows = JSON.parse($('#flows').textContent);
   const canvas = $('#canvas'), panel = $('#panel'), trail = $('#trail');
-  const bar = { minus: $('#zoom-out'), pct: $('#zoom-pct'), plus: $('#zoom-in'), fit: $('#fit') };
+  const bar = { data: $('#data'), minus: $('#zoom-out'), pct: $('#zoom-pct'), plus: $('#zoom-in'), fit: $('#fit') };
   const still = matchMedia('(prefers-reduced-motion: reduce)');
-  // view path → { z, left, top }: the zoom the view's SVG is drawn at and the
-  // canvas scroll, saved when the view is left. z is the shown view's zoom.
+  // place → { z, left, top }: the zoom the SVG is drawn at and the canvas
+  // scroll, saved when it is left. A place is a view path, plus ?seq=<end>
+  // for one of its sequences. z is the shown SVG's zoom.
   const places = new Map();
+  const seqs = new Map(); // place → the sequence's SVG, drawn on first show
   const STEP = 1.25, MAX = 3;
-  let view = null, path = '', tab = 'view', z = 1;
+  // The canvas shows the map of the view at path or, when seq names one of
+  // its ends, the sequence from that end.
+  let view = null, path = '', seq = '', tab = 'view', z = 1, data = false;
   // What the view has selected: nothing, a node (a card or the boundary's
-  // owner), or an edge, whose outside end then shows as a chip.
+  // owner), or a link, whose outside end then shows as a chip.
   let sel = { kind: 'none' };
 
-  const href = (p, s) => '#/' + p + (s ? '?sel=' + s : '');
+  // m picks one edge of a selected link with several, by its place among them.
+  const href = (p, s = '', q = '', m = '') => '#/' + p + (q || s ? '?' + [q && 'seq=' + q, s && 'sel=' + s, s && m !== '' && 'e=' + m].filter(Boolean).join('&') : '');
   const go = h => { if (location.hash !== h) location.hash = h; };
   const segs = p => p ? p.split('/') : [];
+  const place = () => path + (seq ? '?seq=' + seq : '');
 
   // Up a level, with the card of the view just left selected.
   function up() {
@@ -24,11 +32,23 @@
     go(href(s.join('/'), last));
   }
 
+  // From a sequence back to the map, with the actor selected when it is a
+  // card of the view.
+  const mapHref = () => href(path, flows[path].ends[caller(path, seq)].length > 4 ? '' : seq);
+
   function parse() {
     let h = location.hash.slice(1);
     try { h = decodeURIComponent(h); } catch { h = ''; }
     const [p, q = ''] = h.split('?');
-    return { p: p.replace(/^\/+|\/+$/g, ''), key: q.startsWith('sel=') ? q.slice(4) : '' };
+    const arg = k => (q.split('&').find(a => a.startsWith(k + '=')) ?? '').slice(k.length + 1);
+    return { p: p.replace(/^\/+|\/+$/g, ''), key: arg('sel'), seq: arg('seq'), m: arg('e') };
+  }
+
+  // The index of the end id in the flow of the view at p when it starts an
+  // edge there, otherwise -1.
+  function caller(p, id) {
+    const f = flows[p], i = f ? f.ends.findIndex(e => e[0] === id) : -1;
+    return i >= 0 && f.edges.some(e => e[0] === i) ? i : -1;
   }
 
   function fill(el, id) {
@@ -46,18 +66,20 @@
     })));
   }
 
-  // Each ancestor in the trail selects the card that leads back here.
+  // Each ancestor in the trail selects the card that leads back here. A
+  // sequence follows its view, which then leads back to the map.
   function renderCrumbs() {
     const s = segs(path);
     trail.replaceChildren();
+    const crumb = (text, link) => {
+      if (trail.childNodes.length) trail.append(Object.assign(document.createElement('span'), { className: 'sep', textContent: '›' }));
+      trail.append(Object.assign(document.createElement(link ? 'a' : 'span'), link ? { textContent: text, href: link } : { textContent: text }));
+    };
     for (let i = 0; i <= s.length; i++) {
       const p = s.slice(0, i).join('/');
-      if (i) trail.append(Object.assign(document.createElement('span'), { className: 'sep', textContent: '›' }));
-      const el = document.createElement(i === s.length ? 'span' : 'a');
-      el.textContent = views.get(p).dataset.title;
-      if (i < s.length) el.href = href(p, s[i]);
-      trail.append(el);
+      crumb(views.get(p).dataset.title, i < s.length ? href(p, s[i]) : seq ? mapHref() : '');
     }
+    if (seq) crumb(flows[path].ends[caller(path, seq)][1] + ' sequence', '');
   }
 
   // The zoom that shows the whole view, at most 100%. A canvas capped by
@@ -110,6 +132,18 @@
     if (r.left < c.left || r.right > c.right) canvas.scrollLeft += r.left + r.width / 2 - c.left - c.width / 2;
     if (r.top < c.top || r.bottom > c.bottom) canvas.scrollTop += r.top + r.height / 2 - c.top - c.height / 2;
   }
+  const showing = el => {
+    const c = canvas.getBoundingClientRect(), r = el.getBoundingClientRect();
+    return r.bottom > c.top && r.top < c.bottom;
+  };
+
+  // The one writer of Data mode, where arrowheads point where data goes
+  // instead of where calls go, and lines that move no data fade.
+  function setData(on) {
+    data = on;
+    canvas.classList.toggle('data', on);
+    bar.data.setAttribute('aria-pressed', on);
+  }
 
   function showTab(t) {
     tab = t;
@@ -117,20 +151,25 @@
     $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + t));
   }
 
-  function enter(p) {
+  function enter(p, q) {
     if (view) {
-      places.set(path, { z, left: canvas.scrollLeft, top: canvas.scrollTop });
+      places.set(place(), { z, left: canvas.scrollLeft, top: canvas.scrollTop });
       view.classList.remove('on');
     }
-    view = views.get(p);
     path = p;
+    seq = q;
+    if (q && !seqs.has(place())) seqs.set(place(), canvas.appendChild(draw(p, caller(p, q))));
+    view = q ? seqs.get(place()) : views.get(p);
     view.classList.add('on');
-    canvas.classList.toggle('deep', p !== '');
+    canvas.classList.toggle('deep', p !== '' || q !== '');
+    bar.data.disabled = q !== '';
     renderCrumbs();
-    fill($('#tab-view'), view.dataset.t);
-    // A view not seen yet opens fitted when that keeps it at 70% or more.
+    fill($('#tab-view'), views.get(p).dataset.t);
+    $$('.actors a').forEach(a => a.classList.toggle('cur', q !== '' && a.getAttribute('href') === href(p, '', q)));
+    // A map not seen yet opens fitted when that keeps it at 70% or more; a
+    // sequence opens at 100% for its text.
     const f = fitZoom();
-    apply(places.get(p) ?? { z: f >= 0.7 ? f : 1, left: 0, top: 0 });
+    apply(places.get(place()) ?? { z: f >= 0.7 && !q ? f : 1, left: 0, top: 0 });
   }
 
   function selection(key) {
@@ -139,20 +178,125 @@
     return { kind: key.includes('>') ? 'edge' : 'node', key, els };
   }
 
-  function select(next) {
+  // m unfolds one edge of a link with several.
+  function select(next, m = '') {
     $$('.sel, .hl', canvas).forEach(e => e.classList.remove('sel', 'hl'));
     sel = next;
     panel.classList.toggle('selected', sel.kind !== 'none');
     if (sel.kind === 'none') return;
-    sel.els.forEach(e => e.classList.add('sel')); // an edge's line, pill and chip
+    sel.els.forEach(e => e.classList.add('sel')); // a link's line and chip
     if (sel.kind === 'node') {
-      $$('.edge, .pill', view).filter(e => e.dataset.ends.split(' ').includes(sel.key)).forEach(e => e.classList.add('hl'));
+      $$('.edge', view).filter(e => e.dataset.ends.split(' ').includes(sel.key)).forEach(e => e.classList.add('hl'));
     }
-    $('#close').href = href(path);
+    $('#close').href = href(path, '', seq);
     fill($('#body'), sel.els[0].dataset.t);
     fillChanges($('#body'));
     panel.scrollTop = 0;
-    reveal(sel.els[sel.els.length - 1]);
+    const fold = m === '' ? null : $$('#body .member')[m];
+    if (fold?.matches('details')) {
+      fold.open = true;
+      const over = fold.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom;
+      if (over > 0) panel.scrollTop = Math.min(over + 12, fold.getBoundingClientRect().top - panel.getBoundingClientRect().top - 60);
+    }
+    // A link can have many messages in a sequence: any one in sight will do.
+    reveal(seq ? sel.els.find(showing) ?? sel.els[0] : sel.els[sel.els.length - 1]);
+  }
+
+  // A sequence walks the view's edges depth first from one end, in model
+  // order, using each edge once. A call to an end already on the walk is
+  // drawn but not followed. A call that reads gets a dashed return after the
+  // calls it leads to.
+  const DEPTH = 8, MSGS = 80;
+  function derive(f, a) {
+    const used = new Set(), stack = [], msgs = [], notes = new Set();
+    const open = i => f.edges.some((e, j) => e[0] === i && !used.has(j));
+    const walk = u => {
+      stack.push(u);
+      f.edges.forEach((e, i) => {
+        if (e[0] !== u || used.has(i)) return;
+        if (msgs.length >= MSGS) {
+          notes.add(`Stops after ${MSGS} messages.`);
+          return;
+        }
+        used.add(i);
+        msgs.push({ from: u, to: e[1], text: e[2], sub: e[3], e });
+        if (!stack.includes(e[1])) {
+          if (stack.length < DEPTH) walk(e[1]);
+          else if (open(e[1])) notes.add(`Calls deeper than ${DEPTH} levels are not followed.`);
+        }
+        if (e[4]) msgs.push({ from: e[1], to: u, text: e[4], sub: '', e, ret: true });
+      });
+      stack.pop();
+    };
+    walk(a);
+    return { msgs, notes: [...notes] };
+  }
+
+  const NS = 'http://www.w3.org/2000/svg';
+  function make(tag, attrs, ...kids) {
+    const el = document.createElementNS(NS, tag);
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+    el.append(...kids);
+    return el;
+  }
+
+  // cut shortens s with an ellipsis to fit w pixels in font.
+  const pen = document.createElement('canvas').getContext('2d');
+  function cut(s, w, font) {
+    pen.font = font;
+    if (pen.measureText(s).width <= w) return s;
+    const cs = [...s];
+    let lo = 0, hi = cs.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (pen.measureText(cs.slice(0, mid).join('') + '…').width <= w) lo = mid;
+      else hi = mid - 1;
+    }
+    return cs.slice(0, lo).join('').trimEnd() + '…';
+  }
+
+  // draw lays out the sequence from end a of the view at path p: one column
+  // per participant in order of first appearance, one row per message, and
+  // the participants again at the foot of a long one.
+  const PITCH = 220, BOX = 180, BOXH = 40, PAD = 20, ROW = 36, ROW2 = 48, LONG = 15;
+  function draw(p, a) {
+    const f = flows[p], { msgs, notes } = derive(f, a), map = views.get(p);
+    const font = getComputedStyle(document.body).fontFamily;
+    const cols = [...new Set([a, ...msgs.flatMap(m => [m.from, m.to])])];
+    const cx = c => PAD + BOX / 2 + c * PITCH, x = i => cx(cols.indexOf(i));
+    const name = i => f.ends[i][1];
+    let y = PAD + BOXH + 16;
+    const rows = msgs.map((m, k) => {
+      const [x1, x2, h, n] = [x(m.from), x(m.to), m.sub ? ROW2 : ROW, k + 1];
+      const [left, room, key] = [Math.min(x1, x2) + 10, Math.abs(x2 - x1) - 20, m.e[6]];
+      const same = f.edges.filter(e => e[6] === key);
+      pen.font = '700 12px ' + font;
+      const label = cut(m.text, room - pen.measureText(n + ' ').width, '12px ' + font);
+      const tip = `${n}. ${name(m.from)} → ${name(m.to)}${m.ret ? ', returns' : ''}: ${m.text}${m.sub ? '\nwrites: ' + m.sub : ''}`;
+      const el = make('a', { class: `msg st-${m.e[5]}${m.ret ? ' ret' : ''}`, href: href(p, key, f.ends[a][0], same.length > 1 ? same.indexOf(m.e) : ''), 'data-sel': key, 'data-t': map.querySelector(`a.edge[data-sel="${CSS.escape(key)}"]`).dataset.t },
+        make('title', {}, tip),
+        make('rect', { class: 'hit', x: Math.min(x1, x2), y, width: Math.abs(x2 - x1), height: h }),
+        make('text', { class: 'ml', x: left, y: y + 13 }, make('tspan', { class: 'no' }, n + ' '), label),
+        ...(m.sub ? [make('text', { class: 'mw', x: left, y: y + 27 }, cut(m.sub, room, '12px ' + font))] : []),
+        make('path', { class: 'line', d: `M${x1} ${y + h - 10}H${x2 - Math.sign(x2 - x1)}` }));
+      y += h;
+      return el;
+    });
+    const bottom = y + 6, foot = msgs.length >= LONG;
+    const heads = top => cols.map((i, c) => {
+      const [id, nm, kind, status, home] = f.ends[i], out = f.ends[i].length > 4, left = cx(c) - BOX / 2;
+      return make('a', { class: `part k-${kind} st-${status}${out ? ' out' : ''}`, href: href(out ? home : p, id) },
+        make('title', {}, `${nm}\n${kind}${out ? ', outside this view' : ''}\nClick to show it on the map`),
+        make('rect', { class: 'card', x: left, y: top, width: BOX, height: BOXH, rx: 8 }),
+        ...(out ? [] : [make('rect', { class: 'stripe', x: left + 7, y: top + 9, width: 4, height: BOXH - 18, rx: 2 })]),
+        make('text', { x: cx(c) + (out ? 0 : 4), y: top + 25 }, cut(nm, BOX - 30, '600 13px ' + font)));
+    });
+    const end = foot ? bottom + BOXH : bottom;
+    const w = PAD * 2 + (cols.length - 1) * PITCH + BOX, h = end + notes.length * 18 + PAD;
+    return make('svg', { class: 'view seq', width: w, height: h, viewBox: `0 0 ${w} ${h}`, role: 'img', 'aria-label': name(a) + ' sequence' },
+      ...cols.map((_, c) => make('path', { class: 'life', d: `M${cx(c)} ${PAD + BOXH}V${bottom}` })),
+      ...heads(PAD), ...(foot ? heads(bottom) : []), ...rows,
+      ...notes.map((t, k) => make('text', { class: 'note', x: PAD, y: end + 16 + k * 18 }, t)));
   }
 
   // Where a zoom between two views starts or ends in view svg at path p: the
@@ -185,19 +329,21 @@
   }
 
   function show() {
-    let { p, key } = parse();
+    let { p, key, seq: q, m } = parse();
     if (!views.has(p)) {
-      p = '';
-      key = '';
+      [p, key, q] = ['', '', ''];
       if (location.hash && location.hash !== '#/') history.replaceState(null, '', '#/');
+    } else if (q && caller(p, q) < 0) {
+      q = '';
+      history.replaceState(null, '', href(p, key));
     }
-    if (views.get(p) === view) {
-      select(selection(key));
+    if (view && p === path && q === seq) {
+      select(selection(key), m);
       return;
     }
     const was = path, from = view && anchor(view, path, p);
-    enter(p);
-    select(selection(key));
+    enter(p, q);
+    select(selection(key), m);
     if (from) zoom(from, anchor(view, p, was), segs(p).length > segs(was).length);
   }
 
@@ -205,21 +351,26 @@
     const b = e.target.closest('button');
     if (!b) return;
     showTab(b.dataset.tab);
-    go(href(path));
+    go(href(path, '', seq));
   });
 
   const zoomKeys = { '+': () => step(1), '=': () => step(1), '-': () => step(-1), '0': () => zoomAt(1) };
   addEventListener('keydown', e => {
     if (e.target.matches?.('input, textarea')) return;
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     if (e.key === 'Escape') {
-      if (sel.kind !== 'none') go(href(path));
+      if (sel.kind !== 'none') go(href(path, '', seq));
+      else if (seq) go(mapHref());
       else if (path) up();
-    } else if ((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) && path) {
+    } else if ((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) && (path || seq)) {
       e.preventDefault();
-      up();
-    } else if (zoomKeys[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (seq) go(mapHref());
+      else up();
+    } else if (zoomKeys[e.key] && plain) {
       e.preventDefault();
       zoomKeys[e.key]();
+    } else if (e.key.toLowerCase() === 'd' && plain && !seq) {
+      setData(!data);
     }
   });
 
@@ -256,13 +407,14 @@
     setTimeout(() => { drag = null; });
   });
   // An empty click inside the boundary clears the selection; outside it, it
-  // goes up a level like Backspace.
+  // goes up a level like Backspace. On a sequence it goes back to the map.
   canvas.addEventListener('click', e => {
     if (drag?.moved) {
       e.preventDefault();
       e.stopPropagation();
     } else if (!e.target.closest('a') && !onScrollbar(e)) {
-      if (path && !e.target.closest('.boundary')) up();
+      if (seq) go(mapHref());
+      else if (path && !e.target.closest('.boundary')) up();
       else go(href(path));
     }
   }, true);
@@ -277,6 +429,7 @@
     zoomAt(z * Math.exp(-Math.max(-notch, Math.min(notch, dy)) / 100), e.clientX, e.clientY);
   }, { passive: false });
 
+  bar.data.addEventListener('click', () => setData(!data));
   bar.minus.addEventListener('click', () => step(-1));
   bar.plus.addEventListener('click', () => step(1));
   bar.pct.addEventListener('click', () => zoomAt(1));

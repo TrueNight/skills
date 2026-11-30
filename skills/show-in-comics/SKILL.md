@@ -9,7 +9,7 @@ description: >
 usage: >
   When the user wants to review or understand a big series of changes as a
   picture, asks where to look in a branch or chain, or says "show in comics".
-version: 0.1.0
+version: 0.2.0
 tags: [skill, review, diagram, html, git, chain]
 ---
 
@@ -50,7 +50,7 @@ jq --slurpfile c <work>/collected.json \
 ```
 
 - Root nodes are level 1 of the Levels table: systems, people and external systems, plus any single-deployable `service`. They run or hold state; never a folder. Include unchanged direct neighbours when they show the blast radius.
-- Edges are runtime interactions. The label names the protocol and what travels; the detail names the auth.
+- Edges are runtime interactions. The label names the protocol and what travels; the detail names the auth; `writes` and `reads` name the data each way.
 - Put the series-wide flags on the root nodes and edges they concern.
 - Every change belongs to at least one node. This prints the ones nothing cites:
 
@@ -74,7 +74,7 @@ It writes one Node object with the same `id`: the root fields refined, plus a `v
 - A `service` opens to its components, up to nine. A component is a unit with one responsibility: a package, a module, a handler set.
 - Components never open. Their states and steps go in `detail` as bullets.
 
-Draw an edge from each component to every outside node it talks to, at whatever level that node lives; the page ends it at a port on the view's boundary. Each element cites the changes that touch it.
+Draw an edge from each component to every outside node it talks to, at whatever level that node lives; the page ends it at a port on the view's boundary. On every edge that moves data, fill `writes` with what `from` hands over and `reads` with what it gets back: rows, a request, a reply, messages. The page draws each actor's sequence from them. Each element cites the changes that touch it.
 
 Tell it to read every commit message and `git show --stat`, then the non-test diff of each change, and to flag what the levels in `references/model.md` describe, with a pointer to the file and the change.
 
@@ -99,7 +99,7 @@ It validates first and prints one line per problem. Fix the element named and re
 
 ## 5. Look at it
 
-Screenshot the root and one opened view with headless Chrome or Chromium on a throwaway profile, and read the images. On macOS the binary is `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`:
+Screenshot the root, one opened view and one sequence with headless Chrome or Chromium on a throwaway profile, and read the images. The Sequences tab lists every sequence on the page by view, each at `#/<view path>?seq=<actor id>`. On macOS the binary is `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`:
 
 ```bash
 <chrome> --headless --user-data-dir=<work>/chrome \

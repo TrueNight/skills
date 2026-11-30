@@ -37,14 +37,14 @@
                   {"id": "audit-log", "name": "Audit log", "kind": "store", "status": "added", "tech": "PostgreSQL", "summary": "One row per tool call: who, what, when.", "changes": ["6234"], "flags": [{"level": "irreversible", "title": "Audit rows are append-only and have no retention policy", "detail": "Once written they can only be removed by a manual migration.", "changes": ["6234"]}]}
                 ],
                 "edges": [
-                  {"from": "lawyer", "to": "router", "label": "MCP over HTTPS", "status": "added"},
-                  {"from": "router", "to": "policy", "label": "every request", "status": "added", "changes": ["6232"]},
-                  {"from": "policy", "to": "introspector", "label": "needs token claims", "status": "added"},
-                  {"from": "introspector", "to": "token-cache", "label": "caches results for 5 min", "status": "added", "flags": [{"level": "risk", "title": "Cache TTL is hard-coded", "detail": "No config knob; changing it needs a release."}]},
-                  {"from": "introspector", "to": "idp", "label": "POST /oauth/v2/introspect", "status": "added", "changes": ["6232"]},
-                  {"from": "router", "to": "tools", "label": "dispatches the tool call", "status": "added", "changes": ["6233"]},
-                  {"from": "tools", "to": "search-api", "label": "forwards searches", "status": "added", "changes": ["6233"]},
-                  {"from": "tools", "to": "audit-log", "label": "writes an audit record", "status": "added", "detail": "Written after the reply is sent.", "changes": ["6234"], "flags": [{"level": "risk", "title": "A crash after the reply loses the audit record", "changes": ["6234"]}]}
+                  {"from": "lawyer", "to": "router", "label": "MCP over HTTPS", "status": "added", "writes": "tool call", "reads": "tool result"},
+                  {"from": "router", "to": "policy", "label": "every request", "status": "added", "writes": "tool name and token", "reads": "allow or deny", "changes": ["6232"]},
+                  {"from": "policy", "to": "introspector", "label": "needs token claims", "status": "added", "writes": "access token", "reads": "token claims"},
+                  {"from": "introspector", "to": "token-cache", "label": "caches results for 5 min", "status": "added", "writes": "introspection result", "reads": "cached claims", "flags": [{"level": "risk", "title": "Cache TTL is hard-coded", "detail": "No config knob; changing it needs a release."}]},
+                  {"from": "introspector", "to": "idp", "label": "POST /oauth/v2/introspect", "status": "added", "writes": "access token", "reads": "token status and claims", "changes": ["6232"]},
+                  {"from": "router", "to": "tools", "label": "dispatches the tool call", "status": "added", "writes": "tool arguments", "reads": "tool result", "changes": ["6233"]},
+                  {"from": "tools", "to": "search-api", "label": "forwards searches", "status": "added", "writes": "search query", "reads": "ranked passages", "changes": ["6233"]},
+                  {"from": "tools", "to": "audit-log", "label": "writes an audit record", "status": "added", "writes": "audit row: who, what, when", "detail": "Written after the reply is sent.", "changes": ["6234"], "flags": [{"level": "risk", "title": "A crash after the reply loses the audit record", "changes": ["6234"]}]}
                 ]
               }
             },
@@ -60,12 +60,12 @@
                   {"id": "old-ranker", "name": "BM25 ranker", "kind": "component", "status": "removed", "tech": "Bleve", "summary": "Keyword ranking, replaced by vectors.", "changes": ["4d31bf01f5ae"]}
                 ],
                 "edges": [
-                  {"from": "ingest-queue", "to": "consumer", "label": "pulls change events", "status": "added", "changes": ["6235"]},
-                  {"from": "tools", "to": "search-api", "label": "searches over Connect", "status": "added", "changes": ["6233"]},
-                  {"from": "consumer", "to": "doc-store", "label": "fetches the document", "status": "changed"},
-                  {"from": "consumer", "to": "embedder", "label": "hands over text", "status": "added"},
-                  {"from": "embedder", "to": "vectors", "label": "upserts vectors", "status": "added", "changes": ["6236"]},
-                  {"from": "search-api", "to": "vectors", "label": "nearest neighbours", "status": "added"},
+                  {"from": "ingest-queue", "to": "consumer", "label": "pulls change events", "status": "added", "writes": "change events", "changes": ["6235"]},
+                  {"from": "tools", "to": "search-api", "label": "searches over Connect", "status": "added", "writes": "search query", "reads": "ranked passages", "changes": ["6233"]},
+                  {"from": "consumer", "to": "doc-store", "label": "fetches the document", "status": "changed", "reads": "document text"},
+                  {"from": "consumer", "to": "embedder", "label": "hands over text", "status": "added", "writes": "document text"},
+                  {"from": "embedder", "to": "vectors", "label": "upserts vectors", "status": "added", "writes": "chunk embeddings", "changes": ["6236"]},
+                  {"from": "search-api", "to": "vectors", "label": "nearest neighbours", "status": "added", "writes": "query embedding", "reads": "nearest chunks"},
                   {"from": "search-api", "to": "old-ranker", "label": "ranks by keywords", "status": "removed", "changes": ["4d31bf01f5ae"]}
                 ]
               }
@@ -74,13 +74,13 @@
             {"id": "ingest-queue", "name": "Ingest queue", "kind": "queue", "status": "added", "tech": "NATS JetStream", "summary": "Document change events, kept for 7 days.", "changes": ["6238"]}
           ],
           "edges": [
-            {"from": "lawyer", "to": "mcp-gateway", "label": "asks over MCP", "status": "added", "changes": ["6231"]},
-            {"from": "mcp-gateway", "to": "idp", "label": "validates tokens", "status": "added", "flags": [{"level": "question", "title": "Is the introspection result cached, and for how long?"}]},
-            {"from": "mcp-gateway", "to": "indexer", "label": "searches documents", "status": "added", "changes": ["6233"]},
-            {"from": "indexer", "to": "mcp-gateway", "label": "streams results", "status": "added"},
-            {"from": "indexer", "to": "doc-store", "label": "reads documents", "status": "changed", "changes": ["6236"]},
-            {"from": "doc-store", "to": "ingest-queue", "label": "emits change events", "status": "added", "changes": ["6238"]},
-            {"from": "ingest-queue", "to": "indexer", "label": "feeds re-indexing", "status": "added", "changes": ["6235"]},
+            {"from": "lawyer", "to": "mcp-gateway", "label": "asks over MCP", "status": "added", "writes": "search question", "reads": "matching passages", "changes": ["6231"]},
+            {"from": "mcp-gateway", "to": "idp", "label": "validates tokens", "status": "added", "writes": "access token", "reads": "token claims", "flags": [{"level": "question", "title": "Is the introspection result cached, and for how long?"}]},
+            {"from": "mcp-gateway", "to": "indexer", "label": "searches documents", "status": "added", "writes": "query text", "changes": ["6233"]},
+            {"from": "indexer", "to": "mcp-gateway", "label": "streams results", "status": "added", "writes": "ranked passages"},
+            {"from": "indexer", "to": "doc-store", "label": "reads documents", "status": "changed", "reads": "document text", "changes": ["6236"]},
+            {"from": "doc-store", "to": "ingest-queue", "label": "emits change events", "status": "added", "writes": "change events", "changes": ["6238"]},
+            {"from": "ingest-queue", "to": "indexer", "label": "feeds re-indexing", "status": "added", "writes": "change events", "changes": ["6235"]},
             {"from": "legacy-sync", "to": "doc-store", "label": "re-indexes every night", "status": "removed", "changes": ["6239"]}
           ]
         }
@@ -89,9 +89,9 @@
       {"id": "idp", "name": "Identity provider", "kind": "external", "status": "unchanged", "tech": "Zitadel", "summary": "Issues and introspects OAuth tokens."}
     ],
     "edges": [
-      {"from": "lawyer", "to": "mcp-gateway", "label": "asks over MCP", "status": "added", "changes": ["6231"]},
-      {"from": "lawyer", "to": "doc-store", "label": "opens original files", "status": "unchanged"},
-      {"from": "search", "to": "idp", "label": "validates tokens", "status": "added"},
+      {"from": "lawyer", "to": "mcp-gateway", "label": "asks over MCP", "status": "added", "writes": "search question", "reads": "matching passages", "changes": ["6231"]},
+      {"from": "lawyer", "to": "doc-store", "label": "opens original files", "status": "unchanged", "reads": "original files"},
+      {"from": "search", "to": "idp", "label": "validates tokens", "status": "added", "writes": "access token", "reads": "token claims"},
       {"from": "legacy-sync", "to": "doc-store", "label": "re-indexes every night", "status": "removed", "changes": ["6239"]}
     ]
   }

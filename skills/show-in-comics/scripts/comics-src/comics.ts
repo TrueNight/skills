@@ -57,13 +57,13 @@ function main(argv: string[]): void {
 
 // load parses and validates the model, exiting 1 with one line per problem.
 function load(path: string): Doc {
-  let data: Uint8Array;
+  let text: string;
   try {
-    data = readFileSync(path);
+    text = readFileSync(path, "utf8");
   } catch (e) {
     fatal(1, sysError(e, "open", path));
   }
-  const { draft, problems } = parse(data);
+  const { draft, problems } = parse(text);
   const checked = draft ? validate(draft) : { problems: [] };
   const all = [...problems, ...("problems" in checked ? checked.problems : [])];
   if (all.length > 0 || !("doc" in checked)) {

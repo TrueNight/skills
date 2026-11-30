@@ -50,9 +50,18 @@ Only these nodes have a `view`. A component never opens: put its states or steps
 
 ## Edge
 
-`{"from", "to", "label", "status", "detail"?, "changes"?, "flags"?}`. `label` is up to 48 characters: the protocol and what travels, `gRPC, Bearer FM token`. One end must be a node of the view the edge sits in. The other end may be any node in the document. An end that is a node of the view, or lies inside one of its cards, attaches to that card. Any other end is outside: the edge ends at a port on the view's boundary, and selecting it shows that node as a grey chip that goes to where it lives. Use these to show how a component talks to the services around its parent. An edge whose two ends land on one card is rejected.
+`{"from", "to", "label", "status", "writes"?, "reads"?, "detail"?, "changes"?, "flags"?}`. `label` is up to 48 characters: the protocol and what travels, `gRPC, Bearer FM token`. One end must be a node of the view the edge sits in. The other end may be any node in the document. An end that is a node of the view, or lies inside one of its cards, attaches to that card. Any other end is outside: the edge ends at a port on the view's boundary, and selecting it shows that node as a grey chip that goes to where it lives. Use these to show how a component talks to the services around its parent. An edge whose two ends land on one card is rejected.
 
-An edge is selected by `from>to`, with `.2`, `.3` for repeats of the same pair in one view; a node by its id.
+`writes` and `reads` name the data the edge moves, one line of up to 80 characters each. `writes` is what `from` hands to `to`: rows it stores, a request, a message it publishes. `reads` is what `from` takes back from `to`: rows it queries, a reply, messages it consumes. They follow `from` and `to` whatever the ends are: a producer's edge to a queue writes the messages, and so does the queue's edge to a consumer, because the queue hands them over.
+
+```json
+{"from": "api", "to": "billing", "label": "gRPC Charge", "status": "added", "writes": "charge request", "reads": "receipt id"}
+{"from": "indexer", "to": "doc-store", "label": "SQL over pgx", "status": "changed", "reads": "document text"}
+```
+
+The page's Data toggle points each line where its data goes, and a sequence shows `writes` under each call and `reads` on the dashed return.
+
+The edges of a view between the same two ends, in either direction, draw as one unlabelled line, selected by `a>b`: the ids of its two ends (the card, or the outside node) as the first of those edges runs. Its panel lists several edges folded, and `&e=<n>` after the selection unfolds the edge at place n, counted from 0. A node is selected by its id.
 
 ## Flag
 

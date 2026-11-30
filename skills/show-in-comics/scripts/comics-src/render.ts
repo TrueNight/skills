@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
-import { esc, fixed, trimSpace } from "./fmt.ts";
-import { chipMax, chipWidth, fit, headH, headInset, pillLine, textWidth, type Card, type Frame, type Link } from "./layout.ts";
-import { levels, parents, resolve, severity, type Change, type Doc, type Edge, type Flag, type Level, type Node, type View } from "./model.ts";
+import { esc, escText, escURL, fixed, trimSpace } from "./fmt.ts";
+import { chipMax, chipWidth, fit, headH, headInset, textWidth, type Card, type Frame, type Link } from "./layout.ts";
+import { levels, parents, resolve, severity, type Change, type Doc, type Edge, type Flag, type Level, type Node, type Status, type View } from "./model.ts";
 import { layoutView, pathData } from "./route.ts";
-import { execute, Safe } from "./template.ts";
 
 const asset = (name: string) => readFileSync(new URL(name, import.meta.url), "utf8");
 
@@ -16,7 +15,12 @@ type ViewInfo = {
   below: string[]; // view titles under the root
   here: Set<string>;
   links: Link[];
+  placed: Placed[]; // the view's edges in model order
 };
+
+// Placed is an edge with its ends attached in its view: the id of a card, or
+// of the node itself when it lies outside.
+type Placed = { edge: Edge; from: string; to: string; link: Link };
 
 class Rollup {
   n = 0;
@@ -36,42 +40,7 @@ class Rollup {
   }
 }
 
-// The template's data, named as page.html names it.
-type Anchor = { Text: string; Href: string };
-type ChangeT = { ID: string; URL: string; Subject: string; Insertions: bigint; Deletions: bigint };
-type FlagT = { Level: Level; Title: string; Detail: string; Refs: ChangeT[] };
-type Page = {
-  Doc: { Title: string; Summary: string; Source: { Label: string; URL: string } | null };
-  NChanges: number;
-  NFlags: number;
-  Added: number;
-  Changed: number;
-  Removed: number;
-  CSS: Safe;
-  JS: Safe;
-  Views: { Tpl: string; V: { Title: string; Summary: string; Nodes: Node[]; Edges: Edge[] }; Flags: number; SVG: Safe }[];
-  Nodes: {
-    Tpl: string;
-    N: { Name: string; Kind: string; Status: string; Tech: string; Summary: string; Detail: string; Files: string[] };
-    Where: string;
-    Inside: string;
-    Flags: FlagT[];
-    Changes: ChangeT[];
-  }[];
-  Edges: {
-    Tpl: string;
-    E: { Label: string; Status: string; Detail: string };
-    Where: string;
-    From: Anchor;
-    To: Anchor;
-    Flags: FlagT[];
-    Changes: ChangeT[];
-  }[];
-  Attention: { Level: Level; Items: { Title: string; Where: string; Href: string }[] }[];
-  Changes: (ChangeT & { Change: ChangeT; Cites: Anchor[] })[];
-};
-
-const changeT = (c: Change): ChangeT => ({ ID: c.id, URL: c.url, Subject: c.subject, Insertions: c.insertions, Deletions: c.deletions });
+type Anchor = { text: string; href: string };
 
 class Site {
   views: ViewInfo[] = [];
@@ -81,6 +50,7 @@ class Site {
   changes = new Map<string, Change>();
   roll = new Map<string, Rollup>(); // per node: its flags, its edges' and its subtree's
   inside = new Map<View, Rollup>(); // per view: every flag in it and below it
+  touches = new Map<string, Edge[]>(); // per node: every edge with it as an end, in model order
 
   constructor(d: Doc) {
     this.parent = parents(d.root);
@@ -91,7 +61,7 @@ class Site {
     titles = [...titles, v.title];
     const vi: ViewInfo = {
       v, owner, index: this.views.length, path: path.join("/"), crumbs: titles.join(" › "), below: titles.slice(1),
-      here: new Set(), links: [],
+      here: new Set(), links: [], placed: [],
     };
     this.views.push(vi);
     for (const n of v.nodes) {
@@ -99,23 +69,34 @@ class Site {
       this.home.set(n.id, vi);
       vi.here.add(n.id);
     }
+    for (const e of v.edges) for (const id of [e.from, e.to]) this.touches.set(id, [...(this.touches.get(id) ?? []), e]);
     for (const n of v.nodes) if (n.view) this.walk(n.view, n, [...path, n.id], titles);
   }
 
   // resolveEdges attaches each edge end to a card of the view: the node itself,
   // or the card it lies inside. Any other end is outside and becomes a port.
-  resolveEdges(vi: ViewInfo): Link[] {
-    const seen = new Map<string, number>();
-    return vi.v.edges.map((e) => {
-      let key = e.from + ">" + e.to;
-      const n = (seen.get(key) ?? 0) + 1;
-      seen.set(key, n);
-      if (n > 1) key = `${key}.${n}`;
+  // Edges between the same two ends, either way round, share one link. An
+  // edge's writes move toward its to end and its reads toward its from end.
+  resolveEdges(vi: ViewInfo): void {
+    const links = new Map<string, Link>();
+    for (const e of vi.v.edges) {
       const from = resolve(e.from, vi.here, this.parent);
       const to = resolve(e.to, vi.here, this.parent);
-      const outside = from === "" ? this.node(e.from) : to === "" ? this.node(e.to) : null;
-      return { edge: e, key, from, to, outside, chip: outside ? this.where(outside) : "" };
-    });
+      const [a, b] = [from || e.from, to || e.to];
+      let lk = links.get(a + ">" + b) ?? links.get(b + ">" + a);
+      if (!lk) {
+        const outside = from === "" ? this.node(e.from) : to === "" ? this.node(e.to) : null;
+        lk = { key: a + ">" + b, from, to, outside, chip: outside ? this.where(outside) : "", edges: [], fwd: false, back: false, dataFwd: false, dataBack: false };
+        links.set(lk.key, lk);
+      }
+      const along = lk.key === a + ">" + b;
+      lk.edges.push(e);
+      lk[along ? "fwd" : "back"] = true;
+      if (e.writes) lk[along ? "dataFwd" : "dataBack"] = true;
+      if (e.reads) lk[along ? "dataBack" : "dataFwd"] = true;
+      vi.placed.push({ edge: e, from: a, to: b, link: lk });
+    }
+    vi.links = [...links.values()];
   }
 
   node(id: string): Node {
@@ -145,7 +126,7 @@ class Site {
           r.merge(this.inside.get(n.view)!);
           all.merge(this.inside.get(n.view)!);
         }
-        for (const lk of vi.links) if (lk.from === n.id || lk.to === n.id) r.add(lk.edge.flags);
+        for (const lk of vi.links) if (lk.from === n.id || lk.to === n.id) for (const e of lk.edges) r.add(e.flags);
         this.roll.set(n.id, r);
       }
       for (const e of vi.v.edges) all.add(e.flags);
@@ -153,45 +134,124 @@ class Site {
     }
   }
 
-  flags(fs: Flag[]): FlagT[] {
-    return fs.map((f) => ({ Level: f.level, Title: f.title, Detail: f.detail, Refs: this.refs(f.changes) }));
+  // actors are the ends a view's sequences start from: its people that call
+  // out, then every other end that calls out and is never called, each in
+  // order of first appearance.
+  actors(vi: ViewInfo): string[] {
+    const ends = [...new Set(vi.placed.flatMap((p) => [p.from, p.to]))];
+    const [calls, called] = [new Set(vi.placed.map((p) => p.from)), new Set(vi.placed.map((p) => p.to))];
+    const person = (id: string) => this.node(id).kind === "person";
+    return [...ends.filter((id) => calls.has(id) && person(id)), ...ends.filter((id) => calls.has(id) && !called.has(id) && !person(id))];
   }
 
-  refs(ids: string[]): ChangeT[] {
-    return ids.map((id) => changeT(this.changes.get(id)!));
+  // flow is what page.js draws a view's sequences from. ends holds the ends
+  // its edges attach to as [id, name, kind, status], plus the path of the
+  // node's own view when it lies outside; edges holds the edges in model
+  // order as [from end, to end, label, writes, reads, status, link key].
+  flow(vi: ViewInfo): { ends: string[][]; edges: (number | string)[][] } {
+    const [at, ends] = [new Map<string, number>(), [] as string[][]];
+    const end = (id: string) => {
+      if (!at.has(id)) {
+        const n = this.node(id);
+        at.set(id, ends.length);
+        ends.push(vi.here.has(id) ? [id, n.name, n.kind, n.status] : [id, n.name, n.kind, n.status, this.home.get(id)!.path]);
+      }
+      return at.get(id)!;
+    };
+    return { ends, edges: vi.placed.map(({ edge: e, from, to, link }) => [end(from), end(to), e.label, e.writes, e.reads, e.status, link.key]) };
   }
 
-  nodeAnchor(id: string): Anchor {
-    return { Text: this.node(id).name, Href: href(this.home.get(id)!.path, id) };
+  // actorItems links to each of a view's sequences by its actor.
+  actorItems(vi: ViewInfo): string[] {
+    return this.actors(vi).map((id) => `<li><a href="${escURL(seqHref(vi.path, id))}">${escText(this.node(id).name)} ▸</a>${vi.here.has(id) ? "" : ` <span class="muted">outside</span>`}</li>`);
+  }
+
+  // viewPanel, nodePanel and edgePanel are the details page.js shows for a
+  // view, a node and a link.
+  viewPanel(vi: ViewInfo): string {
+    const [v, flags] = [vi.v, this.inside.get(vi.v)!.n];
+    const actors = this.actorItems(vi);
+    return `<template id="t-v-${vi.index}"><h2>${escText(v.title)}</h2>${v.summary ? `<p>${escText(v.summary)}</p>` : ""}<p class="muted">${v.nodes.length} nodes · ${v.edges.length} edges${flags ? ` · ⚠ ${flags} flags here and inside` : ""}</p>${actors.length ? `<h3>Actors</h3><ul class="actors">${actors.join("")}</ul>` : ""}<p class="hint">Click a card marked ▸ to open it, any other card or a line for details. A line with several edges lists them folded: click one to unfold it. A line that ends on the boundary leaves this view: click it to see where it goes. Click outside the boundary to go up a level, like Backspace and the breadcrumbs; Esc clears the selection first. Data, or D, points each line where its data goes and fades the lines that move none. An actor's sequence shows the calls it starts in order: click a message for its link, a participant to find it on the map. Ctrl or ⌘ with the wheel, a pinch, or + and − zoom, 0 returns to 100%, and a drag pans.</p></template>\n`;
+  }
+
+  nodePanel(vi: ViewInfo, n: Node): string {
+    const go = [
+      n.view ? `<a class="btn" href="${escURL(href(join(vi.path, n.id), ""))}">Open inside ▸</a>` : "",
+      vi.placed.some((p) => p.from === n.id) ? `<a class="btn alt" href="${escURL(seqHref(vi.path, n.id))}">Sequence from here ▸</a>` : "",
+    ].filter(Boolean).join(" ");
+    const files = n.files.length ? `<h3>Files</h3><ul class="files">${n.files.map((f) => `<li><code>${escText(f)}</code></li>`).join("")}</ul>` : "";
+    return `<template id="t-n-${n.id}"><p class="dt-meta"><span class="chip st-${n.status}">${n.status}</span> ${n.kind}${n.tech ? ` · ${escText(n.tech)}` : ""}</p>
+<h2${n.status === "removed" ? ` class="struck"` : ""}>${escText(n.name)}</h2><p class="where">in ${escText(vi.crumbs)}</p>
+${n.summary ? `<p class="sum">${escText(n.summary)}</p>` : ""}${go ? `<p>${go}</p>` : ""}
+${details(n.detail)}${this.dataList(n)}${this.flagList(n.flags)}${changeRefs(n.changes)}
+${files}</template>\n`;
+  }
+
+  // dataList is a node's Data section: what the edges it ends move, each
+  // line linking to the node at the other end.
+  dataList(n: Node): string {
+    const rows = new Map<string, Set<string>>(["Writes", "Reads", "Written by", "Read by"].map((k) => [k, new Set()]));
+    for (const e of this.touches.get(n.id) ?? []) {
+      if (e.from === n.id) {
+        if (e.writes) rows.get("Writes")!.add(`${escText(e.writes)} → ${this.anchor(e.to)}`);
+        if (e.reads) rows.get("Reads")!.add(`${escText(e.reads)} ← ${this.anchor(e.to)}`);
+      } else {
+        if (e.writes) rows.get("Written by")!.add(`${this.anchor(e.from)}: ${escText(e.writes)}`);
+        if (e.reads) rows.get("Read by")!.add(`${this.anchor(e.from)}: ${escText(e.reads)}`);
+      }
+    }
+    const dl = [...rows].filter(([, r]) => r.size).map(([k, r]) => `<dt>${k}</dt>${[...r].map((t) => `<dd>${t}</dd>`).join("")}`);
+    return dl.length ? `<h3>Data</h3><dl class="io">${dl.join("")}</dl>` : "";
+  }
+
+  // edgePanel splits a link into its edges, one block each in model order.
+  // The blocks of a link with several edges are folded; &e=<n> unfolds one.
+  edgePanel(vi: ViewInfo, lk: Link, li: number): string {
+    const st = linkStatus(lk);
+    const [a, b] = [lk.from ? this.node(lk.from) : lk.outside!, lk.to ? this.node(lk.to) : lk.outside!];
+    const arrow = lk.back ? "⇄" : "→"; // the first edge runs from → to
+    const n = lk.edges.length;
+    const blocks = lk.edges.map((e) => {
+      const io = (e.writes ? `<dt>writes</dt><dd>${escText(e.writes)}</dd>` : "") + (e.reads ? `<dt>reads</dt><dd>${escText(e.reads)}</dd>` : "");
+      const r = new Rollup();
+      r.add(e.flags);
+      const head = `<h3${e.status === "removed" ? ` class="struck"` : ""}>${escText(e.label)}</h3><span class="ends"><span class="chip st-${e.status}">${e.status}</span> ${this.anchor(e.from)} → ${this.anchor(e.to)}${r.top ? ` <span class="lv fl-${r.top}">⚠ ${r.n}</span>` : ""}</span>`;
+      const body = `${io ? `<dl class="io">${io}</dl>` : ""}${details(e.detail)}${this.flagList(e.flags, "h4")}${changeRefs(e.changes, "h4")}`;
+      return n > 1 && body ? `<details class="member"><summary>${head}</summary>${body}</details>` : `<div class="member">${head}${body}</div>`;
+    });
+    return `<template id="t-e-${vi.index}-${li}"><p class="dt-meta"><span class="chip st-${st}">${st}</span> ${n === 1 ? "edge" : `link · ${n} edges`}</p>
+<h2>${escText(a.name)} ${arrow} ${escText(b.name)}</h2><p class="where">in ${escText(vi.crumbs)}</p>
+${blocks.join("\n")}</template>\n`;
+  }
+
+  // anchor links to a node in its own view.
+  anchor(id: string): string {
+    return `<a href="${escURL(href(this.home.get(id)!.path, id))}">${escText(this.node(id).name)}</a>`;
+  }
+
+  flagList(fs: Flag[], h = "h3"): string {
+    if (fs.length === 0) return "";
+    const items = fs.map((f) => {
+      const refs = f.changes.length ? `<p class="refs">${f.changes.map((id) => cid(this.changes.get(id)!) + " ").join("")}</p>` : "";
+      return `<li><span class="lv fl-${f.level}">⚠ ${f.level}</span> <b>${escText(f.title)}</b>${details(f.detail)}${refs}</li>`;
+    });
+    return `<${h}>Flags</${h}><ul class="flags">${items.join("")}</ul>`;
   }
 
   svg(vi: ViewInfo): string {
-    const f = layoutView(vi.owner, vi.v.nodes, vi.links, headWidth(vi.owner, this.roll));
+    const badge = vi.v.nodes.map((n) => badgeWidth(this.roll.get(n.id)!));
+    const f = layoutView(vi.owner, vi.v.nodes, badge, vi.links, headWidth(vi.owner, this.roll));
     const [w, h] = [fixed(f.w, 0), fixed(f.h, 0)];
     let b = `<svg class="view" data-path="${esc(vi.path)}" data-title="${esc(vi.v.title)}" data-t="t-v-${vi.index}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(vi.v.title)}">`;
     if (f.owner) b += this.boundary(vi, f);
     f.routes.forEach((r, ei) => {
-      const e = r.edge;
+      const st = linkStatus(r);
+      const dir = (r.fwd ? " cf" : "") + (r.back ? " cb" : "") + (r.dataFwd ? " df" : "") + (r.dataBack ? " db" : "");
+      const tip = r.edges.map((e) => this.node(e.from).name + " → " + this.node(e.to).name + ": " + e.label).join("\n");
       const d = pathData(r.pts);
-      b += `<a class="edge st-${e.status}" href="${esc(href(vi.path, r.key))}" data-sel="${esc(r.key)}" data-ends="${r.from} ${r.to}" data-t="t-e-${vi.index}-${ei}"><title>${esc(this.node(e.from).name + " → " + this.node(e.to).name + ": " + e.label)}</title><path class="hit" d="${d}"/><path class="line" d="${d}" marker-end="url(#a-${e.status})"/>`;
+      b += `<a class="edge st-${st}${dir}" href="${esc(href(vi.path, r.key))}" data-sel="${esc(r.key)}" data-ends="${r.from} ${r.to}" data-t="t-e-${vi.index}-${ei}"><title>${esc(tip)}</title><path class="hit" d="${d}"/><path class="line" d="${d}"/>`;
       if (r.port) b += `<circle class="port" cx="${fixed(r.port.at.x, 1)}" cy="${fixed(r.port.at.y, 1)}" r="4"/>`;
       b += `</a>`;
-    });
-    f.routes.forEach((r, ei) => {
-      const [e, pl] = [r.edge, r.pill];
-      b += `<a class="pill st-${e.status}" href="${esc(href(vi.path, r.key))}" data-sel="${esc(r.key)}" data-ends="${r.from} ${r.to}" data-t="t-e-${vi.index}-${ei}"><rect x="${fixed(pl.x, 1)}" y="${fixed(pl.y, 1)}" width="${fixed(pl.w, 1)}" height="${fixed(pl.h, 1)}" rx="9"/><text y="${fixed(pl.y + 4.5, 1)}">`;
-      r.lines.forEach((ln, i) => {
-        b += `<tspan x="${fixed(pl.x + pl.w / 2, 1)}" dy="${fixed(pillLine, 0)}">`;
-        if (i === 0 && e.flags.length > 0 && ln.startsWith("⚠")) {
-          const er = new Rollup();
-          er.add(e.flags);
-          b += `<tspan class="warn fl-${er.top}">⚠</tspan>${esc(ln.slice("⚠".length))}`;
-        } else {
-          b += esc(ln);
-        }
-        b += `</tspan>`;
-      });
-      b += `</text></a>`;
     });
     for (const c of f.cards) b += this.card(vi, c);
     f.routes.forEach((r, ei) => {
@@ -263,7 +323,7 @@ class Site {
     const r = this.roll.get(n.id)!;
     if (r.n > 0) {
       const label = `⚠ ${r.n}`;
-      const w = textWidth(label, 12, true) + 14;
+      const w = badgeWidth(r);
       b += `<g class="badge fl-${r.top}"><rect x="${g(202 - w)}" y="-10" width="${g(w)}" height="20" rx="10"/><text x="${g(202 - w / 2)}" y="4.5">${label}</text></g>`;
     }
     if (n.view) {
@@ -278,76 +338,132 @@ class Site {
 export function render(d: Doc): string {
   const s = new Site(d);
   s.walk(d.root, null, [], []);
-  for (const vi of s.views) vi.links = s.resolveEdges(vi);
+  for (const vi of s.views) s.resolveEdges(vi);
   s.rollup();
 
-  const p: Page = {
-    Doc: { Title: d.title, Summary: d.summary, Source: d.source && { Label: d.source.label, URL: d.source.url } },
-    NChanges: d.changes.length, NFlags: 0, Added: 0, Changed: 0, Removed: 0,
-    CSS: new Safe("css", asset("page.css")), JS: new Safe("js", asset("page.js")),
-    Views: [], Nodes: [], Edges: [], Attention: [], Changes: [],
-  };
+  const count = { added: 0, changed: 0, removed: 0, unchanged: 0 };
   const cites = new Map<string, Anchor[]>();
-  const cite = (ids: string[], a: Anchor) => {
-    for (const id of ids) {
-      const list = cites.get(id) ?? [];
-      if (!list.some((c) => c.Text === a.Text && c.Href === a.Href)) list.push(a);
-      cites.set(id, list);
+  const attention = new Map<Level, string[]>();
+  // note files an element under each change it or its flags cite, and its
+  // flags under their levels.
+  const note = (changes: string[], flags: Flag[], where: string, a: Anchor) => {
+    for (const id of [...changes, ...flags.flatMap((f) => f.changes)]) {
+      const by = cites.get(id) ?? [];
+      if (!by.some((b) => b.text === a.text && b.href === a.href)) cites.set(id, [...by, a]);
+    }
+    for (const f of flags) {
+      const item = `<li><a href="${escURL(a.href)}"><b>${escText(f.title)}</b><span>${escText(where + " › " + a.text)}</span></a></li>`;
+      attention.set(f.level, [...(attention.get(f.level) ?? []), item]);
     }
   };
-  const att = new Map<Level, { Title: string; Where: string; Href: string }[]>();
-  const attend = (f: Flag, where: string, a: Anchor) => {
-    att.set(f.level, [...(att.get(f.level) ?? []), { Title: f.title, Where: where, Href: a.Href }]);
-  };
+  let [svgs, views, nodes, edges, seqLists, sequences] = ["", "", "", "", "", 0];
+  const flows: Record<string, ReturnType<Site["flow"]>> = {};
   for (const vi of s.views) {
     for (const n of vi.v.nodes) {
-      if (n.status === "added") p.Added++;
-      else if (n.status === "changed") p.Changed++;
-      else if (n.status === "removed") p.Removed++;
-      const a = { Text: n.name, Href: href(vi.path, n.id) };
-      p.Nodes.push({
-        Tpl: "t-n-" + n.id,
-        N: { Name: n.name, Kind: n.kind, Status: n.status, Tech: n.tech, Summary: n.summary, Detail: n.detail, Files: n.files },
-        Where: vi.crumbs, Inside: n.view ? href(join(vi.path, n.id), "") : "", Flags: s.flags(n.flags), Changes: s.refs(n.changes),
-      });
-      cite(n.changes, a);
-      for (const f of n.flags) {
-        cite(f.changes, a);
-        attend(f, vi.crumbs + " › " + n.name, a);
-      }
+      count[n.status]++;
+      note(n.changes, n.flags, vi.crumbs, { text: n.name, href: href(vi.path, n.id) });
+      nodes += s.nodePanel(vi, n);
     }
-    vi.links.forEach((lk, ei) => {
-      const e = lk.edge;
-      const name = s.node(e.from).name + " → " + s.node(e.to).name;
-      const a = { Text: name, Href: href(vi.path, lk.key) };
-      p.Edges.push({
-        Tpl: `t-e-${vi.index}-${ei}`, E: { Label: e.label, Status: e.status, Detail: e.detail }, Where: vi.crumbs,
-        From: s.nodeAnchor(e.from), To: s.nodeAnchor(e.to), Flags: s.flags(e.flags), Changes: s.refs(e.changes),
-      });
-      cite(e.changes, a);
-      for (const f of e.flags) {
-        cite(f.changes, a);
-        attend(f, vi.crumbs + " › " + name, a);
-      }
+    vi.links.forEach((lk, li) => {
+      lk.edges.forEach((e, i) => note(e.changes, e.flags, vi.crumbs, { text: s.node(e.from).name + " → " + s.node(e.to).name, href: href(vi.path, lk.key) + (lk.edges.length > 1 ? "&e=" + i : "") }));
+      edges += s.edgePanel(vi, lk, li);
     });
-    p.Views.push({
-      Tpl: `t-v-${vi.index}`, V: { Title: vi.v.title, Summary: vi.v.summary, Nodes: vi.v.nodes, Edges: vi.v.edges },
-      Flags: s.inside.get(vi.v)!.n, SVG: new Safe("html", s.svg(vi)),
-    });
+    svgs += s.svg(vi);
+    views += s.viewPanel(vi);
+    if (vi.placed.length) flows[vi.path] = s.flow(vi);
+    const items = s.actorItems(vi);
+    if (items.length) {
+      sequences += items.length;
+      seqLists += `\n<h3><a href="${escURL(href(vi.path, ""))}">${escText(vi.crumbs)}</a></h3>\n<ul class="actors">${items.join("")}</ul>`;
+    }
   }
+  let [flagged, levelLists] = [0, ""];
   for (const lv of levels) {
-    const items = att.get(lv) ?? [];
-    if (items.length > 0) {
-      p.Attention.push({ Level: lv, Items: items });
-      p.NFlags += items.length;
-    }
+    const items = attention.get(lv);
+    if (!items) continue;
+    flagged += items.length;
+    levelLists += `\n<h3><span class="lv fl-${lv}">⚠ ${lv}</span> <span class="n">${items.length}</span></h3>\n<ul class="att">${items.join("")}</ul>`;
   }
-  for (const c of d.changes) p.Changes.push({ ...changeT(c), Change: changeT(c), Cites: cites.get(c.id) ?? [] });
-  return execute(asset("page.html"), p, { md: markdown });
+  const changes = d.changes.map((c) => {
+    const by = cites.get(c.id) ?? [];
+    const links = by.length ? `<div class="cites">${by.map((a) => `<a href="${escURL(a.href)}">${escText(a.text)}</a>`).join("")}</div>` : "";
+    return `<li data-id="${c.id}">${cid(c)} <span class="subj">${escText(c.subject)}</span> <span class="pm"><span class="ins">+${c.insertions}</span> <span class="del">−${c.deletions}</span></span>${links}</li>`;
+  });
+  const source = d.source ? `<a href="${escURL(d.source.url)}" target="_blank" rel="noopener">${escText(d.source.label)}</a> · ` : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escText(d.title)}</title>
+<style>${asset("page.css")}</style>
+</head>
+<body>
+<header>
+<h1>${escText(d.title)}</h1>
+${d.summary ? `<p class="summary">${escText(d.summary)}</p>` : ""}
+<p class="meta">${source}${d.changes.length} changes · nodes <span class="c st-added">${count.added} added</span> <span class="c st-changed">${count.changed} changed</span> <span class="c st-removed">${count.removed} removed</span>${flagged ? ` · <span class="c">⚠ ${flagged} flags</span>` : ""}</p>
+<p class="legend"><span class="sw st-added"></span>added <span class="sw st-changed"></span>changed <span class="sw st-removed"></span>removed <span class="sw st-unchanged"></span>unchanged <i>·</i> <span class="lv fl-irreversible">⚠</span>irreversible <span class="lv fl-risk">⚠</span>risk <span class="lv fl-decision">⚠</span>decision <span class="lv fl-question">⚠</span>question <i>·</i> <span class="dash"></span>external or system <i>·</i> ▸&nbsp;click to open <i>·</i> <span class="pt"></span>edge&nbsp;to&nbsp;outside&nbsp;this&nbsp;view <i>·</i> click&nbsp;outside&nbsp;the&nbsp;boundary to&nbsp;go&nbsp;up <i>·</i> Data&nbsp;or&nbsp;D: arrows&nbsp;follow&nbsp;the&nbsp;data <i>·</i> every&nbsp;actor's&nbsp;sequence in&nbsp;the&nbsp;Sequences&nbsp;tab <i>·</i> Ctrl&nbsp;or&nbsp;⌘&nbsp;+&nbsp;wheel to&nbsp;zoom</p>
+</header>
+<nav id="crumbs" aria-label="Breadcrumbs"><span id="trail"></span><span id="zbar" role="group" aria-label="Zoom and data"><button id="data" title="Data flow (D): point each line where its data goes" aria-pressed="false">Data</button><button id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button><button id="zoom-pct" title="Back to 100% (0)">100%</button><button id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button><button id="fit">Fit</button></span></nav>
+<main>
+<div id="canvas">${svgs}</div>
+<aside id="panel">
+<div id="tabs" role="tablist"><button data-tab="view" class="on">View</button><button data-tab="sequences">Sequences <span class="n">${sequences}</span></button><button data-tab="attention">Attention <span class="n">${flagged}</span></button><button data-tab="changes">Changes <span class="n">${d.changes.length}</span></button></div>
+<section id="tab-view" class="tab on"></section>
+<section id="tab-sequences" class="tab">${seqLists ? `\n<p class="muted">Every sequence on this page, by view. Each starts from one actor and follows the calls it sets off.</p>${seqLists}` : `\n<p class="muted">No sequences: no view has edges.</p>`}
+</section>
+<section id="tab-attention" class="tab">${levelLists || `\n<p class="muted">No flags in this model.</p>`}
+</section>
+<section id="tab-changes" class="tab">
+<input id="filter" type="search" placeholder="Filter by id, subject or element" aria-label="Filter changes">
+<ul class="chg">${changes.join("")}</ul>
+</section>
+<section id="detail"><a id="close" href="#/">× Close</a><div id="body"></div></section>
+</aside>
+</main>
+<svg class="defs" width="0" height="0" aria-hidden="true"><defs>
+<marker id="a-added" viewBox="0 0 10 10" refX="9.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
+<marker id="a-changed" viewBox="0 0 10 10" refX="9.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
+<marker id="a-removed" viewBox="0 0 10 10" refX="9.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
+<marker id="a-unchanged" viewBox="0 0 10 10" refX="9.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
+<marker id="a-sel" viewBox="0 0 10 10" refX="9.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker>
+<clipPath id="clip-card"><rect width="210" height="88" rx="10"/></clipPath>
+<clipPath id="clip-store"><path d="${storePath}"/></clipPath>
+</defs></svg>
+${views}${nodes}${edges}
+<script type="application/json" id="flows">${JSON.stringify(flows).replace(/</g, "\\u003c")}</script>
+<script>${asset("page.js")}</script>
+</body>
+</html>\n`;
+}
+
+// cid is a change id that links to the change when it has a URL.
+function cid(c: Change): string {
+  return c.url
+    ? `<a class="cid" href="${escURL(c.url)}" target="_blank" rel="noopener" title="${escText(c.subject)}">${c.id}</a>`
+    : `<span class="cid" title="${escText(c.subject)}">${c.id}</span>`;
+}
+
+function changeRefs(ids: string[], h = "h3"): string {
+  return ids.length ? `<${h}>Changes</${h}><ul class="changes" data-ids="${ids.join(" ")}"></ul>` : "";
+}
+
+function details(md: string): string {
+  return md ? `<div class="md">${markdown(md)}</div>` : "";
 }
 
 function href(path: string, sel: string): string {
   return sel === "" ? "#/" + path : "#/" + path + "?sel=" + sel;
+}
+
+function seqHref(path: string, id: string): string {
+  return "#/" + path + "?seq=" + id;
+}
+
+// linkStatus is the status a link's edges share, changed when they differ.
+function linkStatus(lk: Link): Status {
+  return lk.edges.every((e) => e.status === lk.edges[0].status) ? lk.edges[0].status : "changed";
 }
 
 function join(path: string, id: string): string {
@@ -364,6 +480,11 @@ function headWidth(n: Node | null, roll: Map<string, Rollup>): number {
   return w;
 }
 
+// badgeWidth is the width of a card's flag badge, 0 when it has none.
+function badgeWidth(r: Rollup): number {
+  return r.n > 0 ? textWidth(`⚠ ${r.n}`, 12, true) + 14 : 0;
+}
+
 function subtitle(n: Node): string {
   return n.tech !== "" ? n.kind + " · " + n.tech : n.kind;
 }
@@ -371,9 +492,9 @@ function subtitle(n: Node): string {
 const storePath = "M0 9A105 9 0 0 1 210 9V79A105 9 0 0 1 0 79Z";
 
 // markdown renders markdown-lite: paragraphs, "- " bullets, `code` and **bold**.
-function markdown(v: unknown): Safe {
+function markdown(md: string): string {
   let b = "";
-  for (const block of trimSpace(String(v)).split(/\n[ \t]*\n/)) {
+  for (const block of trimSpace(md).split(/\n[ \t]*\n/)) {
     let para: string[] = [];
     let list = false;
     const flush = () => {
@@ -402,7 +523,7 @@ function markdown(v: unknown): Safe {
     flush();
     if (list) b += "</ul>";
   }
-  return new Safe("html", b);
+  return b;
 }
 
 function inline(s: string): string {

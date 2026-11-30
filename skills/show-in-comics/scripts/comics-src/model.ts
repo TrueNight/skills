@@ -1,5 +1,4 @@
-import { equalFoldASCII, quote, runeCount, trimSpace } from "./fmt.ts";
-import { read, type Raw } from "./json.ts";
+import { quote, runeCount, trimSpace } from "./fmt.ts";
 
 export const kinds = ["person", "system", "service", "store", "queue", "component", "external"] as const;
 export const statuses = ["added", "changed", "removed", "unchanged"] as const;
@@ -24,8 +23,8 @@ export type Change = {
   id: string;
   subject: string;
   url: string;
-  insertions: bigint;
-  deletions: bigint;
+  insertions: number;
+  deletions: number;
 };
 
 export type View = {
@@ -53,6 +52,8 @@ export type Edge = {
   from: string;
   to: string;
   label: string;
+  writes: string; // what from hands to to
+  reads: string; // what from takes back from to
   status: Status;
   detail: string;
   changes: string[];
@@ -71,9 +72,10 @@ export type Flag = {
 type Loose<T> = T extends string ? string : T extends (infer E)[] ? Loose<E>[] : T extends object ? { [K in keyof T]: Loose<T[K]> } : T;
 type Draft = Loose<Doc>;
 
-// Shape is the JSON form of each type above, keyed by JSON names.
+// Shape is the JSON form of each type above, keyed by JSON names. An optional
+// struct is null when absent.
 type Struct = { kind: "struct"; fields: Record<string, Shape> };
-type Shape = { kind: "string" } | { kind: "int" } | { kind: "list"; of: Shape } | { kind: "ptr"; to: Struct } | Struct;
+type Shape = { kind: "string" } | { kind: "int" } | { kind: "list"; of: Shape } | { kind: "optional"; to: Struct } | Struct;
 
 const str: Shape = { kind: "string" };
 const int: Shape = { kind: "int" };
@@ -84,87 +86,67 @@ const flagShape = struct({ level: str, title: str, detail: str, changes: list(st
 const viewShape = struct({});
 const nodeShape = struct({
   id: str, name: str, kind: str, status: str, tech: str, summary: str, detail: str,
-  changes: list(str), files: list(str), flags: list(flagShape), view: { kind: "ptr", to: viewShape },
+  changes: list(str), files: list(str), flags: list(flagShape), view: { kind: "optional", to: viewShape },
 });
 const edgeShape = struct({
-  from: str, to: str, label: str, status: str, detail: str, changes: list(str), flags: list(flagShape),
+  from: str, to: str, label: str, writes: str, reads: str, status: str, detail: str, changes: list(str), flags: list(flagShape),
 });
 viewShape.fields = { title: str, summary: str, nodes: list(nodeShape), edges: list(edgeShape) };
 const docShape = struct({
-  title: str, summary: str, source: { kind: "ptr", to: struct({ label: str, url: str }) },
+  title: str, summary: str, source: { kind: "optional", to: struct({ label: str, url: str }) },
   changes: list(struct({ id: str, subject: str, url: str, insertions: int, deletions: int })), root: viewShape,
 });
 
-// parse decodes the model strictly. Every unknown field and type mismatch is
-// reported with its JSON path; the returned draft is null only for unreadable
-// JSON.
-export function parse(data: Uint8Array): { draft: Draft | null; problems: string[] } {
-  const r = read(data);
-  if (r.kind === "bad") return { draft: null, problems: ["document: " + r.problem] };
-  if (r.value.kind !== "obj") return { draft: null, problems: ["document: want an object"] };
-  const root = { v: zero(docShape) };
-  decode(r.value, docShape, { get: () => root.v, set: (x) => (root.v = x) });
-  return { draft: root.v as Draft, problems: checkShape(r.value) };
+// parse decodes the model strictly. Every unknown field and value of the wrong
+// type is a problem at its JSON path and decodes as empty, like null or a
+// missing field. The draft is null when the text is not a JSON object or
+// nests too deeply to decode.
+export function parse(text: string): { draft: Draft | null; problems: string[] } {
+  try {
+    const v: unknown = JSON.parse(text);
+    if (!isObject(v)) return { draft: null, problems: ["document: want an object"] };
+    const problems: string[] = [];
+    return { draft: decode(v, docShape, "", problems) as Draft, problems };
+  } catch (e) {
+    if (e instanceof RangeError) return { draft: null, problems: ["document: nested too deeply"] };
+    if (e instanceof SyntaxError) return { draft: null, problems: ["document: " + e.message.replace(/\s+/g, " ")] };
+    throw e;
+  }
 }
 
-// checkShape lists, depth first with keys in order, every unknown field and
-// value of the wrong type. A stack stands in for recursion, so nesting as deep
-// as read allows fits.
-function checkShape(doc: Raw): string[] {
-  const problems: string[] = [];
-  const todo: ({ kind: "check"; path: string; v: Raw; s: Shape } | { kind: "unknown"; path: string })[] = [
-    { kind: "check", path: "", v: doc, s: docShape },
-  ];
-  for (let t = todo.pop(); t; t = todo.pop()) {
-    if (t.kind === "unknown") {
-      problems.push(t.path + ": unknown field");
-      continue;
-    }
-    const { path, v } = t;
-    const s = t.s.kind === "ptr" ? t.s.to : t.s;
-    const add = (msg: string) => problems.push(path + ": " + msg);
-    if (v.kind === "null") continue;
-    switch (s.kind) {
-      case "struct": {
-        if (v.kind !== "obj") {
-          add("want an object");
-          break;
-        }
-        const members = new Map(v.v);
-        const keys = [...members.keys()].sort(byCodePoint).reverse();
-        for (const k of keys) {
-          const p = path ? path + "." + k : k;
-          todo.push(Object.hasOwn(s.fields, k) ? { kind: "check", path: p, v: members.get(k)!, s: s.fields[k] } : { kind: "unknown", path: p });
-        }
-        break;
+const want = { string: "a string", int: "an integer", list: "an array", struct: "an object" };
+
+function decode(v: unknown, s: Shape, path: string, problems: string[]): unknown {
+  if (v === null) return zero(s);
+  switch (s.kind) {
+    case "string":
+      if (typeof v === "string") return v.toWellFormed();
+      break;
+    case "int":
+      if (Number.isSafeInteger(v)) return v;
+      break;
+    case "list":
+      if (Array.isArray(v)) return v.map((e, i) => decode(e, s.of, `${path}[${i}]`, problems));
+      break;
+    case "optional":
+      return decode(v, s.to, path, problems);
+    case "struct": {
+      if (!isObject(v)) break;
+      const out = zero(s) as Record<string, unknown>;
+      for (const k of Object.keys(v).sort()) {
+        const p = path ? path + "." + k : k;
+        if (Object.hasOwn(s.fields, k)) out[k] = decode(v[k], s.fields[k], p, problems);
+        else problems.push(p + ": unknown field");
       }
-      case "list":
-        if (v.kind !== "arr") add("want an array");
-        else for (let i = v.v.length - 1; i >= 0; i--) todo.push({ kind: "check", path: `${path}[${i}]`, v: v.v[i], s: s.of });
-        break;
-      case "string":
-        if (v.kind !== "str") add("want a string");
-        break;
-      case "int":
-        if (v.kind !== "num" || !isInt64(v.v)) add("want an integer");
-        break;
+      return out;
     }
   }
-  return problems;
+  problems.push(`${path}: want ${want[s.kind]}`);
+  return zero(s);
 }
 
-function byCodePoint(a: string, b: string): number {
-  const x = [...a];
-  const y = [...b];
-  for (let i = 0; i < Math.min(x.length, y.length); i++) {
-    const d = x[i].codePointAt(0)! - y[i].codePointAt(0)!;
-    if (d) return d;
-  }
-  return x.length - y.length;
-}
-
-function isInt64(s: string): boolean {
-  return /^-?\d+$/.test(s) && BigInt(s) >= -(2n ** 63n) && BigInt(s) < 2n ** 63n;
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 function zero(s: Shape): unknown {
@@ -172,74 +154,14 @@ function zero(s: Shape): unknown {
     case "string":
       return "";
     case "int":
-      return 0n;
+      return 0;
     case "list":
       return [];
-    case "ptr":
+    case "optional":
       return null;
     case "struct":
       return Object.fromEntries(Object.entries(s.fields).map(([k, f]) => [k, zero(f)]));
   }
-}
-
-// spare holds the elements a list had beyond its current length, which a
-// repeated key decodes into again.
-const spare = new WeakMap<unknown[], unknown[]>();
-
-type Slot = { get: () => unknown; set: (v: unknown) => void };
-
-// decode stores v into slot best-effort: a value of the wrong type leaves the
-// slot as it was, null clears a list or pointer, and keys match fields
-// exactly or else case-insensitively. A repeated key decodes into what the
-// earlier one left, elements dropped by a shorter list included; an empty
-// list clears. Like checkShape it keeps a stack, in document order.
-function decode(doc: Raw, docS: Shape, docSlot: Slot): void {
-  const todo: { v: Raw; s: Shape; slot: Slot }[] = [{ v: doc, s: docS, slot: docSlot }];
-  for (let t = todo.pop(); t; t = todo.pop()) {
-    const { v, s, slot } = t;
-    const cur = slot.get();
-    switch (s.kind) {
-      case "string":
-        if (v.kind === "str") slot.set(v.v);
-        break;
-      case "int":
-        if (v.kind === "num" && isInt64(v.v)) slot.set(BigInt(v.v));
-        break;
-      case "list": {
-        if (v.kind === "null" || (v.kind === "arr" && v.v.length === 0)) slot.set([]);
-        if (v.kind !== "arr" || v.v.length === 0) break;
-        const old = [...(cur as unknown[]), ...(spare.get(cur as unknown[]) ?? [])];
-        const out = v.v.map((_, i) => (i < old.length ? old[i] : zero(s.of)));
-        if (old.length > out.length) spare.set(out, old.slice(out.length));
-        slot.set(out);
-        for (let i = out.length - 1; i >= 0; i--) todo.push({ v: v.v[i], s: s.of, slot: { get: () => out[i], set: (x) => (out[i] = x) } });
-        break;
-      }
-      case "ptr":
-        if (v.kind === "null") {
-          slot.set(null);
-          break;
-        }
-        if (cur === null) slot.set(zero(s.to));
-        todo.push({ v, s: s.to, slot });
-        break;
-      case "struct": {
-        if (v.kind !== "obj") break;
-        const out = cur as Record<string, unknown>;
-        for (let i = v.v.length - 1; i >= 0; i--) {
-          const [k, e] = v.v[i];
-          const f = fieldFor(s, k);
-          if (f) todo.push({ v: e, s: s.fields[f], slot: { get: () => out[f], set: (x) => (out[f] = x) } });
-        }
-        break;
-      }
-    }
-  }
-}
-
-function fieldFor(s: Struct, key: string): string | undefined {
-  if (Object.hasOwn(s.fields, key)) return key;
-  return Object.keys(s.fields).find((f) => equalFoldASCII(key, f));
 }
 
 const idPattern = /^[a-z0-9][a-z0-9-]*$/;
@@ -264,7 +186,7 @@ export function validate(d: Draft): { doc: Doc } | { problems: string[] } {
     c.changes.add(ch.id);
     c.text(p + ".subject", ch.subject, 0, true);
     if (ch.url !== "") c.url(p + ".url", ch.url);
-    if (ch.insertions < 0n || ch.deletions < 0n) c.add(p, "insertions and deletions must not be negative");
+    if (ch.insertions < 0 || ch.deletions < 0) c.add(p, "insertions and deletions must not be negative");
   });
   c.index(d.root, "root");
   c.parent = parents(d.root);
@@ -345,6 +267,10 @@ class Checker {
         this.add(p, `both ends are inside ${quote(resolve(e.from, here, this.parent))}, so the edge starts and ends on its card`);
       }
       this.text(p + ".label", e.label, 48, true);
+      for (const [name, s] of [["writes", e.writes], ["reads", e.reads]] as const) {
+        this.text(`${p}.${name}`, s, 80, false);
+        if (s !== trimSpace(s)) this.add(`${p}.${name}`, "must not start or end with a space");
+      }
       this.oneOf(p + ".status", e.status, statuses);
       const key = JSON.stringify([e.from, e.to, e.label]);
       if (seen.has(key)) this.add(p, `duplicates edge ${e.from} -> ${e.to} ${quote(e.label)}`);

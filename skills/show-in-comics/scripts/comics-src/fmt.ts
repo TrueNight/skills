@@ -48,21 +48,6 @@ export function isSpace(ch: string): boolean {
   return space.test(ch);
 }
 
-// fields splits s around runs of white space.
-export function fields(s: string): string[] {
-  const out: string[] = [];
-  let word = "";
-  for (const ch of s) {
-    if (!isSpace(ch)) word += ch;
-    else if (word) {
-      out.push(word);
-      word = "";
-    }
-  }
-  if (word) out.push(word);
-  return out;
-}
-
 export function trimSpace(s: string): string {
   const rs = [...s];
   let i = 0;
@@ -72,25 +57,37 @@ export function trimSpace(s: string): string {
   return rs.slice(i, j).join("");
 }
 
-// equalFoldASCII says whether s equals the ASCII text t ignoring case. Of the
-// non-ASCII runes only ſ and the Kelvin sign fold to ASCII letters.
-export function equalFoldASCII(s: string, t: string): boolean {
-  let out = "";
-  for (const ch of s) out += ch === "\u017f" ? "S" : ch === "\u212a" ? "K" : ch >= "a" && ch <= "z" ? ch.toUpperCase() : ch;
-  return out === t.toUpperCase();
-}
-
 export function runeCount(s: string): number {
   let n = 0;
   for (const _ of s) n++;
   return n;
 }
 
-const htmlEsc: Record<string, string> = { "&": "&amp;", "'": "&#39;", "<": "&lt;", ">": "&gt;", '"': "&#34;" };
+const htmlEsc: Record<string, string> = { "&": "&amp;", "'": "&#39;", "<": "&lt;", ">": "&gt;", '"': "&#34;", "+": "&#43;", "\0": "\uFFFD" };
 
-// esc escapes text for HTML element content and quoted attributes.
+// esc escapes text for HTML element content and quoted attributes. The SVG
+// and markdown use it.
 export function esc(s: string): string {
   return s.replace(/[&'<>"]/g, (c) => htmlEsc[c]);
+}
+
+// escText is esc that also escapes + and replaces NUL. The rest of the page
+// uses it.
+export function escText(s: string): string {
+  return s.replace(/[&'<>"+\0]/g, (c) => htmlEsc[c]);
+}
+
+// escURL percent-encodes the UTF-8 bytes that may not appear in a URL, keeping
+// valid escapes, then escapes the result as escText does.
+export function escURL(s: string): string {
+  const b = new TextEncoder().encode(s);
+  let out = "";
+  b.forEach((c, i) => {
+    const ch = String.fromCharCode(c);
+    const kept = /[\w!#$&*+,/:;=?@[\]\-.~]/.test(ch) || (ch === "%" && /^[0-9A-Fa-f]{2}$/.test(String.fromCharCode(b[i + 1], b[i + 2])));
+    out += kept ? ch : "%" + c.toString(16).padStart(2, "0");
+  });
+  return escText(out);
 }
 
 // hypot is sqrt(p²+q²) computed as p·sqrt(1+(q/p)²), whose last bit can
