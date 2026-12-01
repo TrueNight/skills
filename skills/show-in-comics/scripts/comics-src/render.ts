@@ -147,8 +147,9 @@ class Site {
   // flow is what page.js draws a view's sequences from. ends holds the ends
   // its edges attach to as [id, name, kind, status], plus the path of the
   // node's own view when it lies outside; edges holds the edges in model
-  // order as [from end, to end, label, writes, reads, status, link key].
-  flow(vi: ViewInfo): { ends: string[][]; edges: (number | string)[][] } {
+  // order as [from end, to end, label, writes, reads, status, link key];
+  // actors holds the ends its sequences start from.
+  flow(vi: ViewInfo): { ends: string[][]; edges: (number | string)[][]; actors: number[] } {
     const [at, ends] = [new Map<string, number>(), [] as string[][]];
     const end = (id: string) => {
       if (!at.has(id)) {
@@ -158,12 +159,14 @@ class Site {
       }
       return at.get(id)!;
     };
-    return { ends, edges: vi.placed.map(({ edge: e, from, to, link }) => [end(from), end(to), e.label, e.writes, e.reads, e.status, link.key]) };
+    const edges = vi.placed.map(({ edge: e, from, to, link }) => [end(from), end(to), e.label, e.writes, e.reads, e.status, link.key]);
+    return { ends, edges, actors: this.actors(vi).map(end) };
   }
 
-  // actorItems links to each of a view's sequences by its actor.
+  // actorItems links to each of a view's sequences by its actor: its
+  // diagram, and the view with the maps filtered by it.
   actorItems(vi: ViewInfo): string[] {
-    return this.actors(vi).map((id) => `<li><a href="${escURL(seqHref(vi.path, id))}">${escText(this.node(id).name)} ▸</a>${vi.here.has(id) ? "" : ` <span class="muted">outside</span>`}</li>`);
+    return this.actors(vi).map((id) => `<li><a href="${escURL(seqHref(vi.path, id))}">${escText(this.node(id).name)} ▸</a><a href="${escURL(onlyHref(vi.path, id))}">apply filter</a>${vi.here.has(id) ? "" : ` <span class="muted">outside</span>`}</li>`);
   }
 
   // viewPanel, nodePanel and edgePanel are the details page.js shows for a
@@ -171,7 +174,7 @@ class Site {
   viewPanel(vi: ViewInfo): string {
     const [v, flags] = [vi.v, this.inside.get(vi.v)!.n];
     const actors = this.actorItems(vi);
-    return `<template id="t-v-${vi.index}"><h2>${escText(v.title)}</h2>${v.summary ? `<p>${escText(v.summary)}</p>` : ""}<p class="muted">${v.nodes.length} nodes · ${v.edges.length} edges${flags ? ` · ⚠ ${flags} flags here and inside` : ""}</p>${actors.length ? `<h3>Actors</h3><ul class="actors">${actors.join("")}</ul>` : ""}<p class="hint">Click a card marked ▸ to open it, any other card or a line for details. A line with several edges lists them folded: click one to unfold it. A line that ends on the boundary leaves this view: click it to see where it goes. Click outside the boundary to go up a level, like Backspace and the breadcrumbs; Esc clears the selection first. Data, or D, points each line where its data goes and fades the lines that move none. An actor's sequence shows the calls it starts in order: click a message for its link, a participant to find it on the map. Ctrl or ⌘ with the wheel, a pinch, or + and − zoom, 0 returns to 100%, and a drag pans.</p></template>\n`;
+    return `<template id="t-v-${vi.index}"><h2>${escText(v.title)}</h2>${v.summary ? `<p>${escText(v.summary)}</p>` : ""}<p class="muted">${v.nodes.length} nodes · ${v.edges.length} edges${flags ? ` · ⚠ ${flags} flags here and inside` : ""}</p>${actors.length ? `<h3>Actors</h3><ul class="actors">${actors.join("")}</ul>` : ""}<p class="hint">Click a card or a line for details, and ▸ inside on a card to open it. A line with several edges lists them folded: click one to unfold it. A line that ends on the boundary leaves this view: click it to see where it goes. Click outside the boundary to go up a level, like Backspace and the breadcrumbs; Esc clears the selection first. Data, or D, points each line where its data goes and fades the lines that move none. An actor's sequence shows the calls it starts in order: click a message for its link, a participant to find it on the map. Sequence in the toolbar, like apply filter here, fades the cards and lines outside one actor's sequence at every level until you set it back to all. Ctrl or ⌘ with the wheel, a pinch, or + and − zoom, 0 returns to 100%, and a drag pans.</p></template>\n`;
   }
 
   nodePanel(vi: ViewInfo, n: Node): string {
@@ -291,12 +294,11 @@ ${blocks.join("\n")}</template>\n`;
 
   card(vi: ViewInfo, c: Card): string {
     const n = c.node;
-    const link = n.view ? href(join(vi.path, n.id), "") : href(vi.path, n.id);
     let tip = n.name;
     if (n.summary !== "") tip += "\n" + n.summary;
-    if (n.view) tip += "\nClick to open " + n.view.title;
+    if (n.view) tip += "\nClick ▸ inside to open " + n.view.title;
     const [g, i] = [(v: number) => fixed(v, 1), (v: number) => fixed(v, 0)];
-    let b = `<g transform="translate(${g(c.at.x)} ${g(c.at.y)})"><a class="node k-${n.kind} st-${n.status}" href="${esc(link)}" data-sel="${n.id}" data-t="t-n-${n.id}"><title>${esc(tip)}</title>`;
+    let b = `<g transform="translate(${g(c.at.x)} ${g(c.at.y)})"><a class="node k-${n.kind} st-${n.status}" href="${esc(href(vi.path, n.id))}" data-sel="${n.id}" data-t="t-n-${n.id}"><title>${esc(tip)}</title>`;
 
     let [top, clip] = [0, "clip-card"];
     if (n.kind === "store") {
@@ -403,9 +405,9 @@ export function render(d: Doc): string {
 <h1>${escText(d.title)}</h1>
 ${d.summary ? `<p class="summary">${escText(d.summary)}</p>` : ""}
 <p class="meta">${source}${d.changes.length} changes · nodes <span class="c st-added">${count.added} added</span> <span class="c st-changed">${count.changed} changed</span> <span class="c st-removed">${count.removed} removed</span>${flagged ? ` · <span class="c">⚠ ${flagged} flags</span>` : ""}</p>
-<p class="legend"><span class="sw st-added"></span>added <span class="sw st-changed"></span>changed <span class="sw st-removed"></span>removed <span class="sw st-unchanged"></span>unchanged <i>·</i> <span class="lv fl-irreversible">⚠</span>irreversible <span class="lv fl-risk">⚠</span>risk <span class="lv fl-decision">⚠</span>decision <span class="lv fl-question">⚠</span>question <i>·</i> <span class="dash"></span>external or system <i>·</i> ▸&nbsp;click to open <i>·</i> <span class="pt"></span>edge&nbsp;to&nbsp;outside&nbsp;this&nbsp;view <i>·</i> click&nbsp;outside&nbsp;the&nbsp;boundary to&nbsp;go&nbsp;up <i>·</i> Data&nbsp;or&nbsp;D: arrows&nbsp;follow&nbsp;the&nbsp;data <i>·</i> every&nbsp;actor's&nbsp;sequence in&nbsp;the&nbsp;Sequences&nbsp;tab <i>·</i> Ctrl&nbsp;or&nbsp;⌘&nbsp;+&nbsp;wheel to&nbsp;zoom</p>
+<p class="legend"><span class="sw st-added"></span>added <span class="sw st-changed"></span>changed <span class="sw st-removed"></span>removed <span class="sw st-unchanged"></span>unchanged <i>·</i> <span class="lv fl-irreversible">⚠</span>irreversible <span class="lv fl-risk">⚠</span>risk <span class="lv fl-decision">⚠</span>decision <span class="lv fl-question">⚠</span>question <i>·</i> <span class="dash"></span>external or system <i>·</i> ▸&nbsp;inside: click to open <i>·</i> <span class="pt"></span>edge&nbsp;to&nbsp;outside&nbsp;this&nbsp;view <i>·</i> click&nbsp;outside&nbsp;the&nbsp;boundary to&nbsp;go&nbsp;up <i>·</i> Data&nbsp;or&nbsp;D: arrows&nbsp;follow&nbsp;the&nbsp;data <i>·</i> every&nbsp;actor's&nbsp;sequence in&nbsp;the&nbsp;Sequences&nbsp;tab <i>·</i> Sequence: fade&nbsp;what&nbsp;lies outside&nbsp;one <i>·</i> Ctrl&nbsp;or&nbsp;⌘&nbsp;+&nbsp;wheel to&nbsp;zoom</p>
 </header>
-<nav id="crumbs" aria-label="Breadcrumbs"><span id="trail"></span><span id="zbar" role="group" aria-label="Zoom and data"><button id="data" title="Data flow (D): point each line where its data goes" aria-pressed="false">Data</button><button id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button><button id="zoom-pct" title="Back to 100% (0)">100%</button><button id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button><button id="fit">Fit</button></span></nav>
+<nav id="crumbs" aria-label="Breadcrumbs"><span id="trail"></span><span id="zbar" role="group" aria-label="Filter, data and zoom"><span id="flt"><button id="only" title="Filter by sequence: fade the cards and lines outside one actor's sequence, at every level" aria-haspopup="listbox" aria-expanded="false">Sequence: all</button><div id="pick" hidden><input id="find" type="search" role="combobox" aria-expanded="true" aria-controls="opts" aria-autocomplete="list" aria-label="Search sequences" placeholder="Search sequences" autocomplete="off"><ul id="opts" role="listbox" aria-label="Sequences"></ul></div></span><button id="data" title="Data flow (D): point each line where its data goes" aria-pressed="false">Data</button><button id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button><button id="zoom-pct" title="Back to 100% (0)">100%</button><button id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button><button id="fit">Fit</button></span></nav>
 <main>
 <div id="canvas">${svgs}</div>
 <aside id="panel">
@@ -459,6 +461,10 @@ function href(path: string, sel: string): string {
 
 function seqHref(path: string, id: string): string {
   return "#/" + path + "?seq=" + id;
+}
+
+function onlyHref(path: string, id: string): string {
+  return "#/" + path + "?only=" + id;
 }
 
 // linkStatus is the status a link's edges share, changed when they differ.

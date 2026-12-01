@@ -2,10 +2,11 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const views = new Map($$('svg.view').map(v => [v.dataset.path, v]));
-  // view path → { ends, edges } for its sequences; see flow in render.ts.
+  // view path → { ends, edges, actors } for its sequences; see flow in render.ts.
   const flows = JSON.parse($('#flows').textContent);
   const canvas = $('#canvas'), panel = $('#panel'), trail = $('#trail');
-  const bar = { data: $('#data'), minus: $('#zoom-out'), pct: $('#zoom-pct'), plus: $('#zoom-in'), fit: $('#fit') };
+  const flt = $('#flt');
+  const bar = { only: $('#only'), pick: $('#pick'), find: $('#find'), opts: $('#opts'), data: $('#data'), minus: $('#zoom-out'), pct: $('#zoom-pct'), plus: $('#zoom-in'), fit: $('#fit') };
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   // place → { z, left, top }: the zoom the SVG is drawn at and the canvas
   // scroll, saved when it is left. A place is a view path, plus ?seq=<end>
@@ -14,34 +15,63 @@
   const seqs = new Map(); // place → the sequence's SVG, drawn on first show
   const STEP = 1.25, MAX = 3;
   // The canvas shows the map of the view at path or, when seq names one of
-  // its ends, the sequence from that end.
-  let view = null, path = '', seq = '', tab = 'view', z = 1, data = false;
+  // its ends, the sequence from that end. only names the actor of a sequence
+  // that filters every map: what lies outside the sequence fades. The filter
+  // stays through every view until the selector clears it.
+  let view = null, path = '', seq = '', only = '', tab = 'view', z = 1, data = false;
   // What the view has selected: nothing, a node (a card or the boundary's
   // owner), or a link, whose outside end then shows as a chip.
   let sel = { kind: 'none' };
 
-  // m picks one edge of a selected link with several, by its place among them.
-  const href = (p, s = '', q = '', m = '') => '#/' + p + (q || s ? '?' + [q && 'seq=' + q, s && 'sel=' + s, s && m !== '' && 'e=' + m].filter(Boolean).join('&') : '');
-  const go = h => { if (location.hash !== h) location.hash = h; };
+  // The fragment of a place: the view at p, a sequence, a filter and a
+  // selection. e picks one edge of a selected link with several, by its place
+  // among them.
+  const href = (p, { sel: s = '', e = '', seq: q = '', only: o = '' } = {}) => {
+    const a = [q && 'seq=' + q, o && 'only=' + o, s && 'sel=' + s, s && e !== '' && 'e=' + e].filter(Boolean);
+    return '#/' + p + (a.length ? '?' + a.join('&') : '');
+  };
+  // Every move within the page keeps the filter unless the target names one.
+  const stay = h => {
+    const t = parse(h);
+    return only && !t.only ? href(t.p, { ...t, only }) : h;
+  };
+  const go = h => {
+    h = stay(h);
+    if (location.hash !== h) location.hash = h;
+  };
   const segs = p => p ? p.split('/') : [];
   const place = () => path + (seq ? '?seq=' + seq : '');
+
+  // For each end, its name and the ids of the cards it lies inside, outermost
+  // first; every end that starts an edge somewhere; and every actor of the
+  // page once, in page order.
+  const names = new Map(), within = new Map(), starters = new Set();
+  for (const p in flows) {
+    flows[p].ends.forEach(e => {
+      names.set(e[0], e[1]);
+      within.set(e[0], segs(e[4] ?? p));
+    });
+    flows[p].edges.forEach(e => starters.add(flows[p].ends[e[0]][0]));
+  }
+  const actorsOf = p => flows[p] ? flows[p].actors.map(i => flows[p].ends[i][0]) : [];
+  const actors = [...new Set(Object.keys(flows).flatMap(actorsOf))];
 
   // Up a level, with the card of the view just left selected.
   function up() {
     const s = segs(path), last = s.pop();
-    go(href(s.join('/'), last));
+    go(href(s.join('/'), { sel: last }));
   }
 
   // From a sequence back to the map, with the actor selected when it is a
   // card of the view.
-  const mapHref = () => href(path, flows[path].ends[caller(path, seq)].length > 4 ? '' : seq);
+  const mapHref = () => href(path, { sel: flows[path].ends[caller(path, seq)].length > 4 ? '' : seq });
 
-  function parse() {
-    let h = location.hash.slice(1);
+  function parse(h = location.hash) {
+    h = h.slice(1);
     try { h = decodeURIComponent(h); } catch { h = ''; }
     const [p, q = ''] = h.split('?');
     const arg = k => (q.split('&').find(a => a.startsWith(k + '=')) ?? '').slice(k.length + 1);
-    return { p: p.replace(/^\/+|\/+$/g, ''), key: arg('sel'), seq: arg('seq'), m: arg('e') };
+    return { p: p.replace(/^\/+|\/+$/g, ''), sel: arg('sel'), seq: arg('seq'), only: arg('only'), e: arg('e') };
   }
 
   // The index of the end id in the flow of the view at p when it starts an
@@ -77,7 +107,7 @@
     };
     for (let i = 0; i <= s.length; i++) {
       const p = s.slice(0, i).join('/');
-      crumb(views.get(p).dataset.title, i < s.length ? href(p, s[i]) : seq ? mapHref() : '');
+      crumb(views.get(p).dataset.title, i < s.length ? href(p, { sel: s[i] }) : seq ? mapHref() : '');
     }
     if (seq) crumb(flows[path].ends[caller(path, seq)][1] + ' sequence', '');
   }
@@ -151,25 +181,80 @@
     $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + t));
   }
 
-  function enter(p, q) {
+  function enter(p, q, o) {
     if (view) {
       places.set(place(), { z, left: canvas.scrollLeft, top: canvas.scrollTop });
       view.classList.remove('on');
     }
     path = p;
     seq = q;
+    only = o;
     if (q && !seqs.has(place())) seqs.set(place(), canvas.appendChild(draw(p, caller(p, q))));
     view = q ? seqs.get(place()) : views.get(p);
     view.classList.add('on');
     canvas.classList.toggle('deep', p !== '' || q !== '');
     bar.data.disabled = q !== '';
+    const keep = o && used(p, o);
+    $$('.node, .edge', views.get(p)).forEach(e => e.classList.toggle('dim', !!keep && !keep.has(e.dataset.sel)));
+    shut();
+    bar.only.textContent = 'Sequence: ' + (o ? names.get(o) : 'all');
+    bar.only.classList.toggle('on', o !== '');
+    bar.only.disabled = q !== '' || !actors.length;
     renderCrumbs();
     fill($('#tab-view'), views.get(p).dataset.t);
-    $$('.actors a').forEach(a => a.classList.toggle('cur', q !== '' && a.getAttribute('href') === href(p, '', q)));
+    $$('.actors a').forEach(a => {
+      const t = parse(a.getAttribute('href'));
+      a.classList.toggle('cur', t.only ? t.only === o : q !== '' && t.p === p && t.seq === q);
+    });
     // A map not seen yet opens fitted when that keeps it at 70% or more; a
     // sequence opens at 100% for its text.
     const f = fitZoom();
     apply(places.get(place()) ?? { z: f >= 0.7 && !q ? f : 1, left: 0, top: 0 });
+  }
+
+  // The selector's list: all, then every actor whose name or card matches the
+  // search, those of this view first. Each actor shows the card it lies in.
+  function list() {
+    const find = bar.find.value.trim().toLowerCase(), here = new Set(actorsOf(path));
+    const item = (props, ...kids) => {
+      const li = Object.assign(document.createElement('li'), props);
+      li.append(...kids);
+      return li;
+    };
+    const head = text => item({ className: 'grp', role: 'presentation' }, text);
+    const card = id => within.get(id).length ? views.get(within.get(id).join('/')).dataset.title : '';
+    const row = (id, name, note) => {
+      const li = item({ role: 'option', ariaSelected: String(id === only) }, name, Object.assign(document.createElement('span'), { className: 'muted', textContent: note }));
+      li.dataset.id = id;
+      return li;
+    };
+    const group = (title, ids) => ids.length ? [head(title), ...ids.map(id => row(id, names.get(id), card(id)))] : [];
+    const hits = actors.filter(id => (names.get(id) + ' ' + card(id)).toLowerCase().includes(find));
+    const rows = [...(find ? [] : [row('', 'all', '')]), ...group('This view', hits.filter(id => here.has(id))), ...group('Other views', hits.filter(id => !here.has(id)))];
+    bar.opts.replaceChildren(...(rows.length ? rows : [head('No sequence matches')]));
+    const opts = $$('[role=option]', bar.opts);
+    opts.forEach((r, i) => { r.id = 'opt-' + i; });
+    point(find ? opts[0] : opts.find(r => r.dataset.id === only));
+  }
+
+  // Marks the row that Enter picks.
+  function point(row) {
+    $$('.act', bar.opts).forEach(r => r.classList.remove('act'));
+    row?.classList.add('act');
+    row?.scrollIntoView({ block: 'nearest' });
+    bar.find.setAttribute('aria-activedescendant', row?.id ?? '');
+  }
+
+  function shut() {
+    bar.pick.hidden = true;
+    bar.only.ariaExpanded = 'false';
+  }
+
+  // The one control that can clear the filter, so it does not go through go.
+  function choose(id) {
+    shut();
+    bar.only.focus();
+    location.hash = href(path, { sel: sel.key ?? '', only: id });
   }
 
   function selection(key) {
@@ -188,7 +273,7 @@
     if (sel.kind === 'node') {
       $$('.edge', view).filter(e => e.dataset.ends.split(' ').includes(sel.key)).forEach(e => e.classList.add('hl'));
     }
-    $('#close').href = href(path, '', seq);
+    $('#close').href = href(path, { seq });
     fill($('#body'), sel.els[0].dataset.t);
     fillChanges($('#body'));
     panel.scrollTop = 0;
@@ -202,12 +287,12 @@
     reveal(seq ? sel.els.find(showing) ?? sel.els[0] : sel.els[sel.els.length - 1]);
   }
 
-  // A sequence walks the view's edges depth first from one end, in model
-  // order, using each edge once. A call to an end already on the walk is
+  // A sequence walks the view's edges depth first from its starting ends, in
+  // model order, using each edge once. A call to an end already on the walk is
   // drawn but not followed. A call that reads gets a dashed return after the
   // calls it leads to.
   const DEPTH = 8, MSGS = 80;
-  function derive(f, a) {
+  function derive(f, starts) {
     const used = new Set(), stack = [], msgs = [], notes = new Set();
     const open = i => f.edges.some((e, j) => e[0] === i && !used.has(j));
     const walk = u => {
@@ -228,8 +313,37 @@
       });
       stack.pop();
     };
-    walk(a);
+    starts.forEach(walk);
     return { msgs, notes: [...notes] };
+  }
+
+  // The messages of the view at p that the filter by actor a keeps. They
+  // start from the view's callers that are a, hold a or lie inside a. A view
+  // with none of them is entered from outside: by the callers that are, hold
+  // or lie inside an end that calls this view's card in the view above, as
+  // filtered.
+  const traces = new Map();
+  const akin = (x, y) => x === y || within.get(x).includes(y) || within.get(y).includes(x);
+  function trace(p, a) {
+    const k = p + '?' + a;
+    if (traces.has(k)) return traces.get(k);
+    const f = flows[p], s = segs(p), card = s.pop(), above = s.join('/');
+    const callers = f ? [...new Set(f.edges.map(e => e[0]))] : [];
+    let starts = callers.filter(i => akin(f.ends[i][0], a));
+    if (!starts.length && p) {
+      const into = trace(above, a).filter(m => !m.ret && flows[above].ends[m.to][0] === card).map(m => flows[above].ends[m.from][0]);
+      starts = callers.filter(i => f.ends[i].length > 4 && into.some(x => akin(x, f.ends[i][0])));
+    }
+    traces.set(k, f ? derive(f, starts).msgs : []);
+    return traces.get(k);
+  }
+
+  // The data-sel of every card and link of the view at p that the filter by
+  // actor a keeps clear: those of its messages, and the card that is a or
+  // holds a.
+  function used(p, a) {
+    const f = flows[p];
+    return new Set([a, ...within.get(a), ...trace(p, a).flatMap(m => [m.e[6], f.ends[m.from][0], f.ends[m.to][0]])]);
   }
 
   const NS = 'http://www.w3.org/2000/svg';
@@ -260,7 +374,7 @@
   // the participants again at the foot of a long one.
   const PITCH = 220, BOX = 180, BOXH = 40, PAD = 20, ROW = 36, ROW2 = 48, LONG = 15;
   function draw(p, a) {
-    const f = flows[p], { msgs, notes } = derive(f, a), map = views.get(p);
+    const f = flows[p], { msgs, notes } = derive(f, [a]), map = views.get(p);
     const font = getComputedStyle(document.body).fontFamily;
     const cols = [...new Set([a, ...msgs.flatMap(m => [m.from, m.to])])];
     const cx = c => PAD + BOX / 2 + c * PITCH, x = i => cx(cols.indexOf(i));
@@ -273,7 +387,7 @@
       pen.font = '700 12px ' + font;
       const label = cut(m.text, room - pen.measureText(n + ' ').width, '12px ' + font);
       const tip = `${n}. ${name(m.from)} → ${name(m.to)}${m.ret ? ', returns' : ''}: ${m.text}${m.sub ? '\nwrites: ' + m.sub : ''}`;
-      const el = make('a', { class: `msg st-${m.e[5]}${m.ret ? ' ret' : ''}`, href: href(p, key, f.ends[a][0], same.length > 1 ? same.indexOf(m.e) : ''), 'data-sel': key, 'data-t': map.querySelector(`a.edge[data-sel="${CSS.escape(key)}"]`).dataset.t },
+      const el = make('a', { class: `msg st-${m.e[5]}${m.ret ? ' ret' : ''}`, href: href(p, { sel: key, seq: f.ends[a][0], e: same.length > 1 ? same.indexOf(m.e) : '' }), 'data-sel': key, 'data-t': map.querySelector(`a.edge[data-sel="${CSS.escape(key)}"]`).dataset.t },
         make('title', {}, tip),
         make('rect', { class: 'hit', x: Math.min(x1, x2), y, width: Math.abs(x2 - x1), height: h }),
         make('text', { class: 'ml', x: left, y: y + 13 }, make('tspan', { class: 'no' }, n + ' '), label),
@@ -285,7 +399,7 @@
     const bottom = y + 6, foot = msgs.length >= LONG;
     const heads = top => cols.map((i, c) => {
       const [id, nm, kind, status, home] = f.ends[i], out = f.ends[i].length > 4, left = cx(c) - BOX / 2;
-      return make('a', { class: `part k-${kind} st-${status}${out ? ' out' : ''}`, href: href(out ? home : p, id) },
+      return make('a', { class: `part k-${kind} st-${status}${out ? ' out' : ''}`, href: href(out ? home : p, { sel: id }) },
         make('title', {}, `${nm}\n${kind}${out ? ', outside this view' : ''}\nClick to show it on the map`),
         make('rect', { class: 'card', x: left, y: top, width: BOX, height: BOXH, rx: 8 }),
         ...(out ? [] : [make('rect', { class: 'stripe', x: left + 7, y: top + 9, width: 4, height: BOXH - 18, rx: 2 })]),
@@ -329,20 +443,19 @@
   }
 
   function show() {
-    let { p, key, seq: q, m } = parse();
-    if (!views.has(p)) {
-      [p, key, q] = ['', '', ''];
-      if (location.hash && location.hash !== '#/') history.replaceState(null, '', '#/');
-    } else if (q && caller(p, q) < 0) {
-      q = '';
-      history.replaceState(null, '', href(p, key));
-    }
-    if (view && p === path && q === seq) {
+    let { p, sel: key, seq: q, only: o, e: m } = parse();
+    const lost = !views.has(p);
+    if (lost) [p, key, q, m] = ['', '', '', ''];
+    const wrong = (q && caller(p, q) < 0) || (o && !starters.has(o));
+    if (q && caller(p, q) < 0) q = '';
+    if (o && !starters.has(o)) o = '';
+    if (lost || wrong) history.replaceState(null, '', href(p, { sel: key, seq: q, only: o, e: m }));
+    if (view && p === path && q === seq && o === only) {
       select(selection(key), m);
       return;
     }
     const was = path, from = view && anchor(view, path, p);
-    enter(p, q);
+    enter(p, q, o);
     select(selection(key), m);
     if (from) zoom(from, anchor(view, p, was), segs(p).length > segs(was).length);
   }
@@ -351,7 +464,7 @@
     const b = e.target.closest('button');
     if (!b) return;
     showTab(b.dataset.tab);
-    go(href(path, '', seq));
+    go(href(path, { seq }));
   });
 
   const zoomKeys = { '+': () => step(1), '=': () => step(1), '-': () => step(-1), '0': () => zoomAt(1) };
@@ -359,7 +472,7 @@
     if (e.target.matches?.('input, textarea')) return;
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     if (e.key === 'Escape') {
-      if (sel.kind !== 'none') go(href(path, '', seq));
+      if (sel.kind !== 'none') go(href(path, { seq }));
       else if (seq) go(mapHref());
       else if (path) up();
     } else if ((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowLeft')) && (path || seq)) {
@@ -406,12 +519,16 @@
     canvas.classList.remove('dragging');
     setTimeout(() => { drag = null; });
   });
-  // An empty click inside the boundary clears the selection; outside it, it
-  // goes up a level like Backspace. On a sequence it goes back to the map.
+  // A click on a card's ▸ inside opens the card. An empty click inside the
+  // boundary clears the selection; outside it, it goes up a level like
+  // Backspace. On a sequence it goes back to the map.
   canvas.addEventListener('click', e => {
     if (drag?.moved) {
       e.preventDefault();
       e.stopPropagation();
+    } else if (e.target.closest('.inside')) {
+      e.preventDefault();
+      go(href([...segs(path), e.target.closest('.node').dataset.sel].join('/')));
     } else if (!e.target.closest('a') && !onScrollbar(e)) {
       if (seq) go(mapHref());
       else if (path && !e.target.closest('.boundary')) up();
@@ -429,6 +546,57 @@
     zoomAt(z * Math.exp(-Math.max(-notch, Math.min(notch, dy)) / 100), e.clientX, e.clientY);
   }, { passive: false });
 
+  // A click on a link within the page keeps the filter, as go does.
+  document.addEventListener('click', e => {
+    const h = e.target.closest('a')?.getAttribute('href');
+    if (!h?.startsWith('#/') || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (stay(h) !== h) {
+      e.preventDefault();
+      go(h);
+    }
+  });
+  bar.only.addEventListener('click', () => {
+    if (!bar.pick.hidden) return shut();
+    bar.pick.hidden = false;
+    bar.only.ariaExpanded = 'true';
+    bar.find.value = '';
+    list();
+    bar.find.focus();
+  });
+  bar.find.addEventListener('input', list);
+  bar.find.addEventListener('keydown', e => {
+    const rows = $$('[role=option]', bar.opts), i = rows.findIndex(r => r.classList.contains('act'));
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      point(rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]);
+    } else if (e.key === 'Enter' && rows[i]) {
+      choose(rows[i].dataset.id);
+    } else if (e.key === 'Escape') {
+      shut();
+      bar.only.focus();
+    }
+  });
+  // A press on the list leaves the keyboard in the search box.
+  bar.opts.addEventListener('mousedown', e => e.preventDefault());
+  bar.opts.addEventListener('click', e => {
+    const row = e.target.closest('[role=option]');
+    if (row) choose(row.dataset.id);
+  });
+  flt.addEventListener('focusout', e => {
+    if (e.relatedTarget && !flt.contains(e.relatedTarget)) shut();
+  });
+  // A press outside the open list closes it, and its click does nothing else.
+  let spent = false;
+  addEventListener('pointerdown', e => {
+    spent = !bar.pick.hidden && !flt.contains(e.target);
+    if (spent) shut();
+  }, true);
+  addEventListener('click', e => {
+    if (!spent) return;
+    spent = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
   bar.data.addEventListener('click', () => setData(!data));
   bar.minus.addEventListener('click', () => step(-1));
   bar.plus.addEventListener('click', () => step(1));

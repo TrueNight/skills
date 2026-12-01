@@ -17,12 +17,12 @@ The tour shows a page for a series of 151 changes. Select the image to open the 
 
 ### What the page shows
 
-- **Levels.** The root shows the systems that the series adds or changes, and how they talk. A card marked ▸ opens into its containers. A container opens into its components.
+- **Levels.** The root shows the systems that the series adds or changes, and how they talk. **▸ inside** on a card opens the card into its containers. A container opens into its components.
 - **Status.** Each card and each line is added, changed, removed, or unchanged.
 - **Warnings.** A ⚠ mark is an irreversible step, a risk, a decision, or an open question. The counts roll up to the cards above. The **Attention** tab lists every warning, the most severe first.
 - **Lines.** A line has no label. Select a line to read its edges: the protocol, what the caller writes, what the caller reads back, and the changes behind the edge. Edges between the same two ends share one line and open folded.
 - **Data flow.** **Data**, or the `D` key, points each arrowhead where the data goes and fades the lines that move no data.
-- **Sequences.** The page draws one sequence diagram for each actor of each view from the same edges. The **Sequences** tab lists all of them.
+- **Sequences.** The page draws one sequence diagram for each actor of each view from the same edges. The **Sequences** tab lists all of them. The **Sequence** selector lists every actor on the page and has a search box. The actor you pick fades the cards and the lines outside its sequence, and keeps doing so at every level.
 - **Changes.** The **Changes** tab lists every change and filters the list as you type. Each change links to the cards and the lines that cite it.
 
 Each view, selection, and sequence has its own URL fragment, so a link opens the page at that exact place.

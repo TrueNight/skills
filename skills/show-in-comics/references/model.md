@@ -59,7 +59,7 @@ Only these nodes have a `view`. A component never opens: put its states or steps
 {"from": "indexer", "to": "doc-store", "label": "SQL over pgx", "status": "changed", "reads": "document text"}
 ```
 
-The page's Data toggle points each line where its data goes, and a sequence shows `writes` under each call and `reads` on the dashed return.
+The page's Data toggle points each line where its data goes, and a sequence shows `writes` under each call and `reads` on the dashed return. The page's Sequence selector fades every card and line outside one actor's sequence. In a view where that actor starts no call, the sequence enters through the outside ends that call the view's card one level up, so draw those calls in both views.
 
 The edges of a view between the same two ends, in either direction, draw as one unlabelled line, selected by `a>b`: the ids of its two ends (the card, or the outside node) as the first of those edges runs. Its panel lists several edges folded, and `&e=<n>` after the selection unfolds the edge at place n, counted from 0. A node is selected by its id.
 

@@ -43,6 +43,19 @@ header p { margin: 2px 0; }
 #zbar button:disabled { color: var(--muted); opacity: .5; cursor: default; }
 #zoom-out, #zoom-in { width: 28px; padding: 3px 0; }
 #data { margin-right: 8px; }
+#flt { position: relative; margin-right: 8px; font-size: 13px; font-weight: 400; }
+#only { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#only::after { content: " ▾"; }
+#only.on { color: var(--panel); background: var(--accent); border-color: var(--accent); }
+#pick { position: absolute; top: calc(100% + 6px); right: 0; z-index: 3; width: 320px; max-width: calc(100vw - 24px); padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, .18); }
+#find { width: 100%; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); }
+#opts { list-style: none; margin: 6px 0 0; padding: 0; max-height: min(60vh, 420px); overflow: auto; }
+#opts li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; border-radius: 5px; }
+#opts span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+#opts [role="option"] { cursor: pointer; }
+#opts [role="option"]:is(.act, :hover) { background: var(--hit); }
+#opts [aria-selected="true"] { color: var(--accent); font-weight: 600; }
+#opts .grp { padding-top: 8px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
 #data[aria-pressed="true"]:not(:disabled) { color: var(--panel); background: var(--accent); border-color: var(--accent); }
 #zoom-pct { min-width: 58px; font-variant-numeric: tabular-nums; }
 #crumbs a { text-decoration: none; }
@@ -83,6 +96,7 @@ details.member > summary:hover h3 { color: var(--accent); }
 #panel .actors { list-style: none; padding: 0; }
 .actors li { padding: 2px 0; }
 .actors a.cur { font-weight: 700; }
+.actors a + a { margin-left: 8px; font-size: 12px; }
 #tab-sequences h3 a { color: inherit; text-decoration: none; }
 #tab-sequences h3 a:hover { text-decoration: underline; }
 #panel ul { padding-left: 18px; margin: 6px 0; }
@@ -131,8 +145,8 @@ svg text { font-family: var(--font); }
 .badge text { fill: var(--on-flag); }
 .inside rect { fill: var(--hit); stroke: var(--accent); stroke-width: 1; }
 .inside text { fill: var(--accent); }
-.node:hover .inside rect { fill: var(--accent); }
-.node:hover .inside text { fill: var(--panel); }
+.inside:hover rect { fill: var(--accent); }
+.inside:hover text { fill: var(--panel); }
 .node:hover .card, .node:focus-visible .card { stroke: var(--accent); }
 .node.sel .card { stroke: var(--accent); stroke-width: 3; }
 .node.sel { opacity: 1; }
@@ -151,6 +165,7 @@ svg text { font-family: var(--font); }
 #canvas:not(.data) .edge.cf .line, #canvas.data .edge.df .line, .msg .line { marker-end: var(--mk); }
 #canvas:not(.data) .edge.cb .line, #canvas.data .edge.db .line { marker-start: var(--mk); }
 #canvas.data .edge:not(.df, .db, .sel) { opacity: .3; }
+.dim:not(.sel) { opacity: .22; }
 #a-added path { fill: var(--added); } #a-changed path { fill: var(--changed); }
 #a-removed path { fill: var(--removed); } #a-unchanged path { fill: var(--card-stroke); }
 #a-sel path { fill: var(--accent); }

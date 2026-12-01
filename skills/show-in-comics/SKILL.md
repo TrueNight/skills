@@ -9,7 +9,7 @@ description: >
 usage: >
   When the user wants to review or understand a big series of changes as a
   picture, asks where to look in a branch or chain, or says "show in comics".
-version: 0.2.0
+version: 0.3.0
 tags: [skill, review, diagram, html, git, chain]
 ---
 
@@ -99,7 +99,7 @@ It validates first and prints one line per problem. Fix the element named and re
 
 ## 5. Look at it
 
-Screenshot the root, one opened view and one sequence with headless Chrome or Chromium on a throwaway profile, and read the images. The Sequences tab lists every sequence on the page by view, each at `#/<view path>?seq=<actor id>`. On macOS the binary is `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`:
+Screenshot the root, one opened view and one sequence with headless Chrome or Chromium on a throwaway profile, and read the images. The Sequences tab lists every sequence on the page by view, each at `#/<view path>?seq=<actor id>`. `#/<view path>?only=<actor id>` shows the map instead and fades the cards and lines outside that actor's sequence; the filter then stays on at every level. On macOS the binary is `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`:
 
 ```bash
 <chrome> --headless --user-data-dir=<work>/chrome \
