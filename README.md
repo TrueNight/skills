@@ -11,7 +11,7 @@ Agent skills: folders with a `SKILL.md` that Claude Code and other agents load o
 
 A series of 150 changes does not fit in a reviewer's head. show-in-comics has the agent read the whole series and draw it: what runs, what talks to what, what changed inside each piece, and where a reviewer must look hard. The result is one HTML file with no dependencies. You review it by clicking.
 
-[![A tour of a show-in-comics page: the root view, a drill-down, a line's edges, data flow, sequences, warnings, and changes](docs/show-in-comics/overview.gif)](docs/show-in-comics/overview.mp4)
+[![A tour of a show-in-comics page: the root view, a drill-down, a line's edges, data flow, sequences, the sequence filter, warnings, and changes](docs/show-in-comics/overview.gif)](docs/show-in-comics/overview.mp4)
 
 The tour shows a page for a series of 151 changes. Select the image to open the [full-size video](docs/show-in-comics/overview.mp4). The service names in the video are made up.
 
